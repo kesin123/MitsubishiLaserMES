@@ -12,6 +12,8 @@ public sealed class MitsubishiOpcUaOptions
     public string EndpointUrl { get; set; } = string.Empty;
     public string ApplicationName { get; set; } = "MitsubishiLaserOpcClient";
     public uint SessionTimeoutMs { get; set; } = 60000;
+    /// <summary>要求的安全通道權杖有效時間，到期前會自動更新。</summary>
+    public uint ChannelLifetimeMs { get; set; } = 600000;
     public bool UseSecurity { get; set; } = false;
     public bool AutoAcceptUntrustedCertificates { get; set; }
     /// <summary>
@@ -32,7 +34,7 @@ public sealed class MitsubishiOpcUaOptions
     public string AuditLogDirectory { get; set; }
 
     /// <summary>Maps the SPEC Tag (for example MACHINE.Status.Opc.Mode) to an actual OPC UA NodeId string.</summary>
-    public IReadOnlyDictionary<string, string> NodeIdsBySpecTag { get; set; } =
+    public IDictionary<string, string> NodeIdsBySpecTag { get; set; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
 }
 }

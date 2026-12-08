@@ -1,9 +1,9 @@
 using System;
 using System.Globalization;
 using System.IO;
-using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
+using MitsubishiLaserMES.Core.Compat;
 
 namespace MitsubishiLaserMES.Core.Logging
 {
@@ -25,7 +25,7 @@ namespace MitsubishiLaserMES.Core.Logging
             // 若啟用維運，立即於背景非同步執行一次，並排程每 6 小時執行一次
             if (_settings.Enabled)
             {
-                Task.Run(() => ExecuteMaintenance());
+                TaskCompat.Run(() => ExecuteMaintenance());
                 // 每 6 小時觸發一次 (6 * 3600 * 1000 ms)
                 int intervalMs = 6 * 60 * 60 * 1000;
                 _timer = new Timer(_ => ExecuteMaintenance(), null, intervalMs, intervalMs);
@@ -77,7 +77,7 @@ namespace MitsubishiLaserMES.Core.Logging
                                     File.Delete(zipPath);
                                 }
 
-                                ZipFile.CreateFromDirectory(dir, zipPath, CompressionLevel.Optimal, false);
+                                ZipArchiveWriter.CreateFromDirectory(dir, zipPath);
 
                                 if (File.Exists(zipPath) && new FileInfo(zipPath).Length > 0)
                                 {

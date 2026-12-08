@@ -13,7 +13,15 @@ namespace MitsubishiLaserMES.WinForms
         [STAThread]
         static void Main()
         {
-            ApplicationConfiguration.Initialize();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            // .NET 4.0 中未被觀察的背景 Task 例外會直接終止程式，改為記錄後繼續執行
+            TaskScheduler.UnobservedTaskException += (s, e) =>
+            {
+                e.SetObserved();
+                LogService.Instance.Error("BackgroundTask", $"背景工作發生未處理例外: {e.Exception}", "System");
+            };
 
             // 全域未捕捉例外防護
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -36,7 +44,7 @@ namespace MitsubishiLaserMES.WinForms
 
             // 初始化日誌服務與背景維運服務
             LogService.Instance.UpdateSettings(config.LogSettings);
-            LogService.Instance.DefaultEquipmentId = config.Mqtt?.EqID ?? "PL001";
+            LogService.Instance.DefaultEquipmentId = config.Mqtt?.EqID ?? "DR0026";
             using var maintenanceService = new LogMaintenanceService(config.LogSettings);
 
             LogService.Instance.Info("System", "==== 三菱雷射鑽孔機 MES 中繼軟體啟動 ====");
@@ -48,9 +56,26 @@ namespace MitsubishiLaserMES.WinForms
             using var coordinator = new MesCoordinator(config, eapService, opcService, LogService.Instance);
 
             // 啟動主視窗
-            Application.Run(new MainForm(coordinator, config));
+            var mainForm = new MainForm(coordinator, config);
+#if DEBUG
+            KeepTitleMark(mainForm, " [筆電測試模式 - 虛擬機台]");
+#else
+            if (config.Opc != null && config.Opc.ReadOnlyMode) KeepTitleMark(mainForm, " [唯讀模式 - 不寫入機台]");
+#endif
+            Application.Run(mainForm);
 
             LogService.Instance.Info("System", "==== 三菱雷射鑽孔機 MES 中繼軟體正常結束 ====");
+        }
+
+        /// <summary>切換權限或語言會重設標題，須持續保留模式標示以免誤判。</summary>
+        private static void KeepTitleMark(Form form, string mark)
+        {
+            EventHandler apply = (s, e) =>
+            {
+                if (!form.Text.EndsWith(mark, StringComparison.Ordinal)) form.Text += mark;
+            };
+            form.TextChanged += apply;
+            apply(form, EventArgs.Empty);
         }
     }
 }

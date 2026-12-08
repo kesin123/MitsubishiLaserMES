@@ -14,7 +14,7 @@ public sealed class NodeGroupDescriptor
         LaserOpcNodeGroup group,
         string tagTemplate,
         NodeDirection direction,
-        IReadOnlyCollection<string> fields,
+        ICollection<string> fields,
         string description)
     {
         Group = group;
@@ -27,7 +27,7 @@ public sealed class NodeGroupDescriptor
     public LaserOpcNodeGroup Group { get; }
     public string TagTemplate { get; }
     public NodeDirection Direction { get; }
-    public IReadOnlyCollection<string> Fields { get; }
+    public ICollection<string> Fields { get; }
     public string Description { get; }
 }
 }

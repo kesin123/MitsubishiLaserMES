@@ -23,11 +23,11 @@ public sealed class CatalogReadTestService
         _client = client ?? throw new ArgumentNullException(nameof(client));
     }
 
-    public async Task<IReadOnlyList<CatalogReadTestResult>> RunAsync(
+    public async Task<IList<CatalogReadTestResult>> RunAsync(
         IProgress<CatalogReadTestProgress> progress = null,
         CancellationToken cancellationToken = default(CancellationToken))
     {
-        IReadOnlyList<NodeDescriptor> nodes = BuildReadPlan();
+        IList<NodeDescriptor> nodes = BuildReadPlan();
         var results = new List<CatalogReadTestResult>(nodes.Count);
         for (int index = 0; index < nodes.Count; index++)
         {
@@ -58,7 +58,7 @@ public sealed class CatalogReadTestService
         return results;
     }
 
-    public static IReadOnlyList<NodeDescriptor> BuildReadPlan()
+    public static IList<NodeDescriptor> BuildReadPlan()
     {
         var nodes = new List<NodeDescriptor>(LaserOpcNodeCatalog.All);
         AddIndexedGroup(nodes, LaserOpcNodeGroup.Mask, Enumerable.Range(1, 12));

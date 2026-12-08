@@ -12,7 +12,7 @@ public sealed class NodeConstraints
     public int? MaxStringLength { get; set; }
     public decimal? Minimum { get; set; }
     public decimal? Maximum { get; set; }
-    public IReadOnlyCollection<long> AllowedIntegerValues { get; set; }
+    public ICollection<long> AllowedIntegerValues { get; set; }
 
     public bool IsValid(object value)
     {

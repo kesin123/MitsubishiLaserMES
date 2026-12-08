@@ -18,7 +18,7 @@ namespace MitsubishiLaserMES.Core.Logging
         LogSettings Settings { get; }
 
         /// <summary>
-        /// 預設設備/模組識別代碼 (如 PL001)
+        /// 預設設備/模組識別代碼 (如 DR0026)
         /// </summary>
         string DefaultEquipmentId { get; set; }
 

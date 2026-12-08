@@ -1,20 +1,37 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- 機台為 Windows Embedded Standard 7 (32 位元)，僅有 .NET Framework 4.0 -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net6.0-windows</TargetFramework>
-    <Platforms>x86</Platforms>
+    <TargetFramework>net40</TargetFramework>
     <PlatformTarget>x86</PlatformTarget>
-    <Nullable>disable</Nullable>
-    <UseWindowsForms>true</UseWindowsForms>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <FileVersion>1.0.0.2</FileVersion>
     <Platforms>AnyCPU;x86</Platforms>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <FileVersion>1.0.0.3</FileVersion>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net40'">
+    <!-- .NET 4.0 沒有 System.Net.Http，因此不使用 ImplicitUsings 的預設清單 -->
+    <Using Include="System" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.IO" />
+    <Using Include="System.Linq" />
+    <Using Include="System.Threading" />
+    <Using Include="System.Threading.Tasks" />
+    <Using Include="System.Drawing" />
+    <Using Include="System.Windows.Forms" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MitsubishiLaserMES.Core\MitsubishiLaserMES.Core.csproj" />
-    <ProjectReference Include="..\MitsubishiLaser.Simulator\MitsubishiLaser.Simulator.csproj" />
+    <!-- 發佈屬性不傳遞給 Simulator，避免 VS 發佈時尋找未建置的 win-x86 路徑 (CS0006) -->
+    <ProjectReference Include="..\MitsubishiLaser.Simulator\MitsubishiLaser.Simulator.csproj"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>
 
   <ItemGroup>
@@ -31,10 +48,11 @@
       <Link>Dictionaries\%(RecursiveDir)%(FileName)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Include="..\..\dll\Protocol.Core.dll">
-      <Link>Protocol.Core.dll</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
   </ItemGroup>
+
+  <!-- Debug 固定連虛擬機台，禁止發佈以免被帶到機台使用 -->
+  <Target Name="BlockDebugPublish" BeforeTargets="PrepareForPublish" Condition="$(DefineConstants.Contains('DEBUG'))">
+    <Error Text="Debug 為筆電測試版 (固定連虛擬機台)，不可發佈。請將發佈設定檔的組態改為 Release。" />
+  </Target>
 
 </Project>

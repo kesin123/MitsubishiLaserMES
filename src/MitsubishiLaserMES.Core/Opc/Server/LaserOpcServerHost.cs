@@ -77,6 +77,7 @@ namespace MitsubishiLaserMES.Core.Opc.Server
                 }
             };
 
+            ServerCertificate.EnsureExists(Path.Combine(pkiPath, "own"), _config.ApplicationName, _config.ApplicationUri);
             await _config.ValidateAsync(ApplicationType.Server).ConfigureAwait(false);
 
             _server = new LaserSimulatorServer(simulator);

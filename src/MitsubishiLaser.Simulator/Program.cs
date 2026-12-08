@@ -12,7 +12,8 @@ namespace MitsubishiLaser.Simulator
         [STAThread]
         static void Main()
         {
-            ApplicationConfiguration.Initialize();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new SimulatorMainForm());
         }
     }

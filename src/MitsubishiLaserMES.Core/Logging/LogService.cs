@@ -12,7 +12,7 @@ namespace MitsubishiLaserMES.Core.Logging
         public static LogService Instance { get; } = new LogService();
 
         public LogSettings Settings { get; private set; }
-        public string DefaultEquipmentId { get; set; } = "PL001";
+        public string DefaultEquipmentId { get; set; } = "DR0026";
 
         public event Action<DateTime, LogLevel, string, string, string> LogReceived;
 
@@ -86,13 +86,13 @@ namespace MitsubishiLaserMES.Core.Logging
 
         public void Error(string eventName, string message, string category = null, Exception ex = null)
         {
-            string fullMsg = ex == null ? message : $"{message} | Exception: {ex.Message} -> {ex.StackTrace}";
+            string fullMsg = ex == null ? message : $"{message} | Exception: {ex}";
             Log(LogLevel.Error, eventName, fullMsg, category);
         }
 
         public void Fatal(string eventName, string message, string category = null, Exception ex = null)
         {
-            string fullMsg = ex == null ? message : $"{message} | Exception: {ex.Message} -> {ex.StackTrace}";
+            string fullMsg = ex == null ? message : $"{message} | Exception: {ex}";
             Log(LogLevel.Fatal, eventName, fullMsg, category);
         }
 

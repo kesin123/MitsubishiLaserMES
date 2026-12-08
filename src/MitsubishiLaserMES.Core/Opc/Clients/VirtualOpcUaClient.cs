@@ -30,14 +30,14 @@ namespace MitsubishiLaserOpc.Clients
         {
             if (node == null)
             {
-                return Task.FromResult(new OpcReadResult(false, null, "BadNodeIdInvalid"));
+                return TaskCompat.FromResult(new OpcReadResult(false, null, "BadNodeIdInvalid"));
             }
 
             // 優先從模擬器核心讀取
             object simValue = _simulator.HandleHostRead(node);
             if (simValue != null)
             {
-                return Task.FromResult(new OpcReadResult(true, simValue, "Good"));
+                return TaskCompat.FromResult(new OpcReadResult(true, simValue, "Good"));
             }
 
             // 次之從備用字典讀取
@@ -45,18 +45,18 @@ namespace MitsubishiLaserOpc.Clients
             {
                 if (_fallbackStore.TryGetValue(node.SpecTag, out var val))
                 {
-                    return Task.FromResult(new OpcReadResult(true, val, "Good"));
+                    return TaskCompat.FromResult(new OpcReadResult(true, val, "Good"));
                 }
             }
 
-            return Task.FromResult(new OpcReadResult(true, null, "Good"));
+            return TaskCompat.FromResult(new OpcReadResult(true, null, "Good"));
         }
 
         public Task<OpcWriteResult> WriteAsync(NodeDescriptor node, object value, CancellationToken cancellationToken = default)
         {
             if (node == null)
             {
-                return Task.FromResult(new OpcWriteResult(false, "BadNodeIdInvalid"));
+                return TaskCompat.FromResult(new OpcWriteResult(false, "BadNodeIdInvalid"));
             }
 
             // 寫入模擬器
@@ -72,7 +72,7 @@ namespace MitsubishiLaserOpc.Clients
             // 通知訂閱者
             NotifySubscriptions(node, value);
 
-            return Task.FromResult(new OpcWriteResult(true, "Good"));
+            return TaskCompat.FromResult(new OpcWriteResult(true, "Good"));
         }
 
         public void SimulateRecipeRequest(string lotId)
@@ -85,7 +85,7 @@ namespace MitsubishiLaserOpc.Clients
             _simulator.StartSchedule();
         }
 
-        public IDisposable Subscribe(IReadOnlyCollection<NodeDescriptor> nodes, Action<OpcSubscriptionUpdate> onUpdate)
+        public IDisposable Subscribe(ICollection<NodeDescriptor> nodes, Action<OpcSubscriptionUpdate> onUpdate)
         {
             if (nodes == null || onUpdate == null)
             {
@@ -101,7 +101,7 @@ namespace MitsubishiLaserOpc.Clients
             }
 
             // 訂閱建立時立即發布一次當前值
-            Task.Run(() =>
+            TaskCompat.Run(() =>
             {
                 foreach (var kvp in nodeDict)
                 {

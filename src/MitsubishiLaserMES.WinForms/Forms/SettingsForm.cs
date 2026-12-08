@@ -17,6 +17,11 @@ namespace MitsubishiLaserMES.WinForms.Forms
         {
             _config = config ?? new AppConfig();
             LoadConfigToUI();
+#if DEBUG
+            // 筆電測試模式固定使用虛擬機台，不提供變更
+            btnSave.Enabled = false;
+            Text += " [筆電測試模式，不可儲存]";
+#endif
         }
 
         private void LoadConfigToUI()
@@ -35,7 +40,16 @@ namespace MitsubishiLaserMES.WinForms.Forms
             chkUseVirtual.Checked = _config.Opc.UseVirtualSimulator;
             txtOpcEndpoint.Text = _config.Opc.EndpointUrl;
             chkOpcSecurity.Checked = _config.Opc.UseSecurity;
-            txtRecipeDir.Text = _config.Opc.RecipeDirectory ?? @"c:\uPOL\muti-laser\";
+            txtRecipeDir.Text = _config.Opc.RecipeDirectory ?? @"c:\uPOL\Auto\";
+            chkAppendExt.Checked = _config.Opc.AppendProgramExtension;
+            txtProgramExt.Text = string.IsNullOrWhiteSpace(_config.Opc.ProgramFileExtension) ? ".prg" : _config.Opc.ProgramFileExtension;
+            txtProgramExt.Enabled = chkAppendExt.Checked;
+        }
+
+        /// <summary>僅在開啟補副檔名時才能編輯副檔名。</summary>
+        private void ChkAppendExt_CheckedChanged(object sender, EventArgs e)
+        {
+            txtProgramExt.Enabled = chkAppendExt.Checked;
         }
 
         private void BtnSave_Click(object sender, EventArgs e)
@@ -55,6 +69,8 @@ namespace MitsubishiLaserMES.WinForms.Forms
             _config.Opc.EndpointUrl = txtOpcEndpoint.Text.Trim();
             _config.Opc.UseSecurity = chkOpcSecurity.Checked;
             _config.Opc.RecipeDirectory = txtRecipeDir.Text.Trim();
+            _config.Opc.AppendProgramExtension = chkAppendExt.Checked;
+            _config.Opc.ProgramFileExtension = txtProgramExt.Text.Trim();
 
             ConfigHelper.SaveConfig(_config);
             Close();

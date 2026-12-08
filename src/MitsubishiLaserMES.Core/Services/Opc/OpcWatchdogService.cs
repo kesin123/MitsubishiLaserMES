@@ -29,7 +29,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
             if (IsRunning) return;
             _cts = new CancellationTokenSource();
             IsRunning = true;
-            _workerTask = Task.Run(() => LoopAsync(intervalSec, _cts.Token));
+            _workerTask = TaskCompat.Run(() => LoopAsync(intervalSec, _cts.Token));
         }
 
         public void Stop()
@@ -64,7 +64,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
 
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(intervalSec), token).ConfigureAwait(false);
+                    await TaskCompat.Delay(TimeSpan.FromSeconds(intervalSec), token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {

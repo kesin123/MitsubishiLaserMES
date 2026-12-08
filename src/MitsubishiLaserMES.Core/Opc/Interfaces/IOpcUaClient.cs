@@ -11,7 +11,7 @@ namespace MitsubishiLaserOpc.Interfaces
     {
         Task<OpcReadResult> ReadAsync(NodeDescriptor node, CancellationToken cancellationToken = default(CancellationToken));
         Task<OpcWriteResult> WriteAsync(NodeDescriptor node, object value, CancellationToken cancellationToken = default(CancellationToken));
-        IDisposable Subscribe(IReadOnlyCollection<NodeDescriptor> nodes, Action<OpcSubscriptionUpdate> onUpdate);
+        IDisposable Subscribe(ICollection<NodeDescriptor> nodes, Action<OpcSubscriptionUpdate> onUpdate);
     }
 
     public sealed class OpcSubscriptionUpdate

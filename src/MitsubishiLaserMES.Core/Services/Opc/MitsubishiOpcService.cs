@@ -18,6 +18,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
     {
         private readonly OpcSettings _settings;
         private IOpcUaClient _client;
+        private volatile ObservingOpcUaClient _observer;
         private NodeDiagnosticService _diagnosticService;
         private RecipeHandshakeService _handshakeService;
         private OpcWatchdogService _watchdog;
@@ -37,6 +38,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
         public string ActiveLotId { get; private set; } = string.Empty;
         public string ActiveProgramFile { get; private set; } = string.Empty;
         public MitsubishiOpcMode CurrentOpcMode { get; private set; } = MitsubishiOpcMode.Offline;
+        public bool? LastActiveProgramMatched { get; private set; }
 
         public event Action<bool> ConnectionStateChanged;
         public event Action<MitsubishiOpcMode> OpcModeChanged;
@@ -58,6 +60,9 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 LogMessage?.Invoke("[OPC] 目前已處於連線狀態，無需重複連線。");
                 return true;
             }
+
+            // 重新連線時捨棄前次讀值
+            _observer = null;
 
             try
             {
@@ -81,6 +86,16 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                     _client = realClient;
                 }
 
+                if (_settings.ReadOnlyMode)
+                {
+                    _client = new ReadOnlyOpcUaClient(_client);
+                    LogMessage?.Invoke("[OPC 唯讀模式] 已啟用，所有寫入 (心跳、模式切換、配方交握) 均不會送至機台。");
+                }
+
+                var observer = new ObservingOpcUaClient(_client);
+                _client = observer;
+                _observer = observer;
+
                 _diagnosticService = new NodeDiagnosticService(_client);
                 _handshakeService = new RecipeHandshakeService(_diagnosticService);
 
@@ -94,7 +109,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
 
                 // 啟動定時輪詢監控
                 _pollCts = new CancellationTokenSource();
-                _pollTask = Task.Run(() => PollingLoopAsync(_pollCts.Token));
+                _pollTask = TaskCompat.Run(() => PollingLoopAsync(_pollCts.Token));
 
                 return true;
             }
@@ -105,6 +120,12 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 LogMessage?.Invoke($"[OPC 連線失敗] {ex.Message}");
                 return false;
             }
+        }
+
+        public IDictionary<string, OpcLiveValue> GetLiveValues()
+        {
+            var observer = _observer;
+            return observer == null ? new Dictionary<string, OpcLiveValue>() : observer.GetSnapshot();
         }
 
         public Task DisconnectAsync()
@@ -125,7 +146,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 ConnectionStateChanged?.Invoke(false);
                 LogMessage?.Invoke("[OPC] 已斷開連線。");
             }
-            return Task.CompletedTask;
+            return TaskCompat.CompletedTask;
         }
 
         public Task<bool> DeliverRecipeAsync(string recipeId, short sheetCount, CancellationToken cancellationToken = default)
@@ -140,6 +161,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
 
         public async Task<bool> HandshakeRecipeToMachineAsync(string programFile, string conditionFile, short sheetCount, string adminNo = null, CancellationToken cancellationToken = default)
         {
+            LastActiveProgramMatched = null;
             if (!IsConnected || _client == null || _diagnosticService == null)
             {
                 LogMessage?.Invoke("[OPC 交握失敗] 未連線，無法執行配方交握。");
@@ -155,10 +177,20 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                         ? _lastGetRecipeLotId.Trim()
                         : (!string.IsNullOrWhiteSpace(ActiveLotId) ? ActiveLotId.Trim() : "LOT-DEFAULT"));
 
-                // 原廠規格化：ProgramFile 與 ConditionFile 僅傳純檔名或相對路徑，避免絕對路徑引發機台排程載入異常
+                // ProgramFile 與 ConditionFile 可含完整路徑，此處僅去除前後空白與引號，不改寫路徑內容
                 string prog = NormalizeRecipeFileName(programFile);
                 string cond = string.IsNullOrWhiteSpace(conditionFile) ? "*****" : NormalizeRecipeFileName(conditionFile);
                 short sheets = sheetCount <= 0 ? (short)5 : sheetCount;
+
+                // 原廠交握必須由機台先發出 GetRecipe.Req；機台未要求時寫入的配方不會被套用，
+                // 且 Req 原本即為 false 會被誤判為「機台已確認」，故未要求時一律不寫入
+                var preReq = await _client.ReadAsync(LaserOpcNodeCatalog.Get(LaserOpcNode.GetRecipeRequest), cancellationToken).ConfigureAwait(false);
+                if (!preReq.Succeeded || preReq.Value == null || !Convert.ToBoolean(preReq.Value))
+                {
+                    string reqState = preReq.Succeeded ? (preReq.Value?.ToString() ?? "null") : $"讀取失敗: {preReq.Error}";
+                    LogMessage?.Invoke($"[OPC 配方交握拒絕] 機台未發出 GetRecipe.Req (目前: {reqState})，不寫入配方。請 OP 於機台面板輸入 LotID 要求配方。");
+                    return false;
+                }
 
                 LogMessage?.Invoke($"[OPC 配方交握開始] 依原廠時序寫入配方參數: AdminNo='{admin}', ProgramFile='{prog}', ConditionFile='{cond}', SheetNum={sheets}");
 
@@ -209,7 +241,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 DateTime timeoutTime = DateTime.UtcNow.AddSeconds(10);
                 while (DateTime.UtcNow < timeoutTime && !cancellationToken.IsCancellationRequested)
                 {
-                    await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                    await TaskCompat.Delay(100, cancellationToken).ConfigureAwait(false);
                     var checkReq = await _client.ReadAsync(LaserOpcNodeCatalog.Get(LaserOpcNode.GetRecipeRequest), cancellationToken).ConfigureAwait(false);
                     if (checkReq.Succeeded && checkReq.Value != null)
                     {
@@ -236,6 +268,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 if (machineAcked)
                 {
                     LogMessage?.Invoke($"[OPC 配方交握成功] 機台已確認接收配方，Req 已降為 false，交握流程圓滿完成！");
+                    LastActiveProgramMatched = await VerifyActiveProgramAsync(prog, cancellationToken).ConfigureAwait(false);
                     return true;
                 }
                 else
@@ -254,6 +287,60 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 catch { }
                 return false;
             }
+        }
+
+        /// <summary>
+        /// 交握完成後確認機台 Active.ProgramFile 已換成送出的程式。
+        /// 機台回報格式為不含路徑與副檔名的檔名 (例如 5PCS_MHUN12AD03SE-A-04)，故雙方皆只比對不含副檔名的檔名 (不分大小寫)。
+        /// 更新時機與格式尚未於實機確認，不符時僅記錄警告，不影響交握結果。
+        /// 回傳 true = 相符、false = 3 秒內不符、null = 無法比對 (送出程式為空或讀取例外)；全自動模式依此決定是否自動啟動。
+        /// </summary>
+        private async Task<bool?> VerifyActiveProgramAsync(string programFile, CancellationToken cancellationToken)
+        {
+            string expected = ProgramBaseName(programFile);
+            if (expected.Length == 0) return null;
+
+            string active = string.Empty;
+            try
+            {
+                DateTime deadline = DateTime.UtcNow.AddSeconds(3);
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    var res = await _client.ReadAsync(LaserOpcNodeCatalog.Get(LaserOpcNode.ActiveProgramFile), cancellationToken).ConfigureAwait(false);
+                    if (res.Succeeded && res.Value != null)
+                    {
+                        active = res.Value.ToString();
+                        if (string.Equals(ProgramBaseName(active), expected, StringComparison.OrdinalIgnoreCase))
+                        {
+                            LogMessage?.Invoke($"[OPC 配方確認] 機台 Active.ProgramFile='{active}'，與送出程式相符，已載入。");
+                            return true;
+                        }
+                    }
+
+                    if (DateTime.UtcNow >= deadline) break;
+                    await TaskCompat.Delay(200, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogMessage?.Invoke($"[OPC 配方確認警告] 讀取 Active.ProgramFile 發生異常: {ex.Message}");
+                return null;
+            }
+
+            if (cancellationToken.IsCancellationRequested) return null;
+            LogMessage?.Invoke($"[OPC 配方確認警告] 3 秒內機台 Active.ProgramFile='{active}' 與送出程式 '{expected}' 不符，請於機台畫面確認是否已載入。");
+            return false;
+        }
+
+        /// <summary>取不含目錄與副檔名的檔名；不用 Path API，避免 .NET 4.0 遇到非法路徑字元時拋出例外。</summary>
+        internal static string ProgramBaseName(string path)
+        {
+            string name = (path ?? string.Empty).Trim().Trim('"');
+            int slash = name.LastIndexOfAny(new[] { '\\', '/' });
+            if (slash >= 0) name = name.Substring(slash + 1);
+            int dot = name.LastIndexOf('.');
+            if (dot > 0) name = name.Substring(0, dot);
+            return name.Trim();
         }
 
         public async Task<bool> RejectRecipeHandshakeAsync(short errorCode = -1, CancellationToken cancellationToken = default)
@@ -279,7 +366,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 DateTime timeoutTime = DateTime.UtcNow.AddSeconds(5);
                 while (DateTime.UtcNow < timeoutTime && !cancellationToken.IsCancellationRequested)
                 {
-                    await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                    await TaskCompat.Delay(100, cancellationToken).ConfigureAwait(false);
                     var checkReq = await _client.ReadAsync(LaserOpcNodeCatalog.Get(LaserOpcNode.GetRecipeRequest), cancellationToken).ConfigureAwait(false);
                     if (checkReq.Succeeded && checkReq.Value != null && !Convert.ToBoolean(checkReq.Value))
                     {
@@ -330,7 +417,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
         public async Task<bool> StopScheduleAsync(CancellationToken cancellationToken = default)
         {
             // 透過切換模式至 Idle 或寫入 Ack 清除
-            return await Task.FromResult(true);
+            return await TaskCompat.FromResult(true);
         }
 
         public async Task<bool> ChangeOperatingModeAsync(short mode, CancellationToken cancellationToken = default)
@@ -342,7 +429,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 var ack = await _diagnosticService.WriteAsync(LaserOpcNode.ChangeOpcModeRequest, true, cancellationToken).ConfigureAwait(false);
                 if (ack.Succeeded)
                 {
-                    await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                    await TaskCompat.Delay(100, cancellationToken).ConfigureAwait(false);
                     var modeRes = await _client.ReadAsync(LaserOpcNodeCatalog.Get(LaserOpcNode.MachineOpcMode), cancellationToken).ConfigureAwait(false);
                     if (modeRes.Succeeded && modeRes.Value != null)
                     {
@@ -388,7 +475,7 @@ namespace MitsubishiLaserMES.Core.Services.Opc
 
                 try
                 {
-                    await Task.Delay(_settings.PollingIntervalMs, token).ConfigureAwait(false);
+                    await TaskCompat.Delay(_settings.PollingIntervalMs, token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -488,8 +575,15 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                         reqLot = lotReqRes.Value.ToString();
                         _lastGetRecipeLotId = reqLot;
                     }
-                    LogMessage?.Invoke($"[OPC 機台請求配方] 偵測到機台發出 GetRecipe.Req = true (LotID: '{reqLot}')，觸發配方交握程序。");
-                    RecipeRequestedByMachine?.Invoke(reqLot);
+                    if (_settings.ReadOnlyMode)
+                    {
+                        LogMessage?.Invoke($"[OPC 唯讀模式] 偵測到機台請求配方 (LotID: '{reqLot}')，不進行進站與交握。");
+                    }
+                    else
+                    {
+                        LogMessage?.Invoke($"[OPC 機台請求配方] 偵測到機台發出 GetRecipe.Req = true (LotID: '{reqLot}')，觸發配方交握程序。");
+                        RecipeRequestedByMachine?.Invoke(reqLot);
+                    }
                 }
                 _lastGetRecipeReq = currentReq;
             }

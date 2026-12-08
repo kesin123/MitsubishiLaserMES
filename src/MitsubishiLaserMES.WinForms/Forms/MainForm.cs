@@ -10,6 +10,9 @@ using MitsubishiLaserMES.Core.Models.Eap;
 using MitsubishiLaserMES.Core.Services.Coordination;
 using Protocol.Core.Messages;
 using Protocol.Core.Enums;
+using MitsubishiLaserOpc.Models;
+using MitsubishiLaserOpc.Nodes;
+using MitsubishiLaserOpc.Enums;
 using MitsubishiLaserMES.WinForms;
 
 namespace MitsubishiLaserMES.WinForms.Forms
@@ -20,7 +23,11 @@ namespace MitsubishiLaserMES.WinForms.Forms
         private readonly AppConfig _config;
         private bool _isEnglish = false;
         private bool _isEngineerMode = false;
-        
+
+        // 條件檔名欄位最近一次依 EAP 配方自動填入的顯示值；欄位內容等於此值時視為「未手動指定」
+        private volatile string _autoConditionText = string.Empty;
+        private readonly ToolTip _conditionToolTip = new ToolTip();
+
         /// <summary>
         /// 提供 Visual Studio 設計工具 (WinForms Designer) 視覺化檢視與拖拉排版使用的無參數建構函式
         /// </summary>
@@ -47,6 +54,7 @@ namespace MitsubishiLaserMES.WinForms.Forms
             InitSampleData();
             RestoreTrackedInOrders();
             UpdateEapLed();
+            InitLiveValues();          // OPC 即時讀值
             SetEngineerMode(false);    // 程式啟動預設為 OP 介面 (隱藏紅框區域)
         }
 
@@ -86,11 +94,29 @@ namespace MitsubishiLaserMES.WinForms.Forms
                 btnTrackIn.Enabled = false;
                 btnTrackOut.Enabled = true;
                 SetResult("PASS", "200", $"工單 {order.WorkOrder} 進站成功，配方: {order.RecipeId}");
+                RefreshMeasurementWorkOrder();
             });
+
+            // EAP 配方決定條件檔：欄位跟著本次配方更新 (只顯示檔名，提示顯示完整路徑)
+            _coordinator.ConditionFileResolved += path => SafeInvoke(() => ShowAutoConditionFile(path));
+
+            // 已進站工單收到 PP_SELECT：料號由 RecipeID 帶入 (只更新畫面目前顯示的工單)
+            _coordinator.PartNoResolved += (wo, partNo) => SafeInvoke(() =>
+            {
+                if (string.Equals(txtWorkOrder.Text.Trim(), wo, StringComparison.OrdinalIgnoreCase))
+                {
+                    txtPartNo.Text = partNo;
+                }
+            });
+
+            // 機台配方狀態：主畫面進站後提示 OP 至機台輸入 LotID，換好 (讀回程式相符) 轉綠
+            _coordinator.MachineRecipeStatusChanged += (wo, state, message) => SafeInvoke(() => ShowMachineRecipeStatus(wo, state, message));
+            grpOrderActions.Resize += (s, e) => FitMachineRecipeStatusLabel();
 
             // 工單出站成功
             _coordinator.TrackOutCompleted += wo => SafeInvoke(() =>
             {
+                ClearAutoConditionFileIfUnchanged();
                 RestoreTrackedInOrders();
                 SetResult("PASS", "200", $"工單 {wo} 出站過帳成功。");
             });
@@ -98,6 +124,7 @@ namespace MitsubishiLaserMES.WinForms.Forms
             // 工單手動移除成功 (防呆解卡死)
             _coordinator.TrackInRemoved += wo => SafeInvoke(() =>
             {
+                ClearAutoConditionFileIfUnchanged();
                 RestoreTrackedInOrders();
                 SetResult("INFO", "0", $"已自本機清單手動強制移除工單 {wo}。");
             });
@@ -140,8 +167,7 @@ namespace MitsubishiLaserMES.WinForms.Forms
             // OPC 機台監聽
             _coordinator.OpcService.ConnectionStateChanged += conn => SafeInvoke(() =>
             {
-                lblOpcConn.Text = $"OPC 連線: {(conn ? (_coordinator.OpcService.IsVirtual ? "已連線 (虛擬模擬器)" : "已連線 (實機)") : "離線中")}";
-                lblOpcConn.ForeColor = conn ? Color.DarkGreen : Color.DarkRed;
+                RefreshLiveValues();
             });
 
             _coordinator.OpcService.OpcModeChanged += mode => SafeInvoke(() =>
@@ -149,15 +175,9 @@ namespace MitsubishiLaserMES.WinForms.Forms
                 UpdateModeButtons(mode);
             });
 
-            _coordinator.OpcService.StatusLightChanged += (oldL, newL) => SafeInvoke(() =>
-            {
-                UpdateStatusLamps(newL);
-            });
-
             _coordinator.OpcService.ProcessedCountChanged += (oldP, newP) => SafeInvoke(() =>
             {
                 txtCompletedQty.Text = newP.ToString();
-                lblProgress.Text = $"加工計數: {newP} / {_coordinator.OpcService.ScheduledCount}";
             });
 
             _coordinator.OpcService.AlarmTriggered += (code, msg, isStart) => SafeInvoke(() =>
@@ -182,7 +202,12 @@ namespace MitsubishiLaserMES.WinForms.Forms
         private void BindFormEvents()
         {
             // 綁定人工輸入的加工條件檔名提供者
-            _coordinator.ManualConditionFileProvider = () => txtConditionFile.Text.Trim();
+            // 欄位仍為 EAP 自動填入值時回傳空白，讓 Core 依本次配方規則重新組條件檔
+            _coordinator.ManualConditionFileProvider = () =>
+            {
+                string text = txtConditionFile.Text.Trim();
+                return string.Equals(text, _autoConditionText, StringComparison.Ordinal) ? string.Empty : text;
+            };
             // 綁定手動輸入的加工程式完整路徑提供者 (若非空值，PP_SELECT 時優先取代 MES Recipe)
             _coordinator.ManualProgramPathProvider = () => txtManualProgramPath.Text.Trim();
             // 綁定 IT 測試配方提供者 (若勾選啟用，機台請求配方時最高優先使用)
@@ -296,7 +321,25 @@ namespace MitsubishiLaserMES.WinForms.Forms
                 _coordinator.LogoutOperator();
                 txtBarcode.Focus();
             };
-            btnClearOrder.Click += (s, e) => ClearOrderInputs();
+            btnClearOrder.Click += (s, e) =>
+            {
+                ClearOrderInputs();
+                _coordinator.ClearStagedRecipe();
+            };
+
+            // 量測區：設定停用時隱藏；跟隨目前進站工單 (測試模式下無工單也可輸入)
+            measurementPanel.Visible = _config.Measurement?.Enabled ?? false;
+            measurementPanel.Initialize(_coordinator, _config, () => IsMeasurementTestMode);
+            txtWorkOrder.TextChanged += (s, e) =>
+            {
+                if (_coordinator.IsTrackedIn) return;
+
+                // 刷新工單 (未進站)：清掉上一張工單的料號、數量等欄位，料號待 PP_SELECT 帶入
+                ClearPreviousOrderFields();
+
+                // 只有測試模式且未進站時，量測區才跟著畫面工單號碼
+                if (IsMeasurementTestMode) RefreshMeasurementWorkOrder();
+            };
             btnRemoveTrackedIn.Click += (s, e) => DoRemoveSelectedTrackedInOrder();
             tsmiRemoveTrackedIn.Click += (s, e) => DoRemoveSelectedTrackedInOrder();
             dgvTrackedIn.KeyDown += (s, e) =>
@@ -558,6 +601,29 @@ namespace MitsubishiLaserMES.WinForms.Forms
             int qty = 10;
             int.TryParse(txtTotalQty.Text, out qty);
 
+            // 量測：片數未完成不可出站 (測試模式不擋)；有 NG 先列明細確認。
+            // 實際上傳由 Coordinator 在送出 TrackOutReq 前自動完成。
+            if (_config.Measurement?.Enabled ?? false)
+            {
+                var progress = _coordinator.GetMeasurementProgress(wo);
+                if (!progress.IsComplete && !IsMeasurementTestMode)
+                {
+                    MessageBox.Show(this,
+                        $"工單 {wo} 量測未完成 ({progress.CompletedSheets}/{progress.RequiredSheets} 片)，請先在量測區輸入第 {progress.NextSheet} 片後再出站。",
+                        "量測未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                var ngRecords = _coordinator.GetMeasurementRecords(wo).Where(r => !r.IsOk).ToList();
+                if (ngRecords.Count > 0 &&
+                    MessageBox.Show(this,
+                        $"以下量測超出上下限 (NG)：\n\n{measurementPanel.BuildNgDetail(ngRecords)}\n\n確定仍要出站嗎？量測結果將標示為 NG。",
+                        "量測 NG 確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                {
+                    return;
+                }
+            }
+
             var req = new TrackOutReqPayload
             {
                 WorkOrder = new List<string> { wo },
@@ -585,6 +651,25 @@ namespace MitsubishiLaserMES.WinForms.Forms
         private void ClearOrderInputs()
         {
             txtWorkOrder.Clear();
+            ClearPreviousOrderFields();
+            txtConditionFile.Clear();
+            _autoConditionText = string.Empty;
+            _conditionToolTip.SetToolTip(txtConditionFile, string.Empty);
+            txtIsTrackedIn.Text = "未進站";
+            txtIsTrackedIn.ForeColor = Color.Black;
+            if (!_coordinator.IsTrackedIn)
+            {
+                btnTrackIn.Enabled = true;
+                btnTrackOut.Enabled = false;
+            }
+        }
+
+        /// <summary>
+        /// 清除上一張工單帶出的欄位 (工單號碼、條件檔名除外)。
+        /// 料號改由 EAP PP_SELECT 帶入，避免把上一張或範例料號送給 EAP。
+        /// </summary>
+        private void ClearPreviousOrderFields()
+        {
             txtBatchNo.Clear();
             txtPartNo.Clear();
             txtProcessNo.Clear();
@@ -593,20 +678,76 @@ namespace MitsubishiLaserMES.WinForms.Forms
             txtRunQty.Clear();
             txtCompletedQty.Clear();
             txtRecipeId.Clear();
-            txtConditionFile.Clear();
-            txtIsTrackedIn.Text = "未進站";
-            txtIsTrackedIn.ForeColor = Color.Black;
             txtComponentNo.Clear();
-            if (!_coordinator.IsTrackedIn)
+        }
+
+        /// <summary>
+        /// 測試模式 (使用虛擬機台，筆電測試模式強制開啟)：量測不卡控進站與片數。
+        /// </summary>
+        private bool IsMeasurementTestMode => _config?.Opc?.UseVirtualSimulator ?? false;
+
+        /// <summary>
+        /// 量測區綁定工單：已進站以目前進站工單為準；
+        /// 測試模式未進站時用畫面工單號碼，空白則用 TEST；其他情況清空 (量測區停用)。
+        /// </summary>
+        private void RefreshMeasurementWorkOrder()
+        {
+            string wo = string.Empty;
+            if (_coordinator.IsTrackedIn && !string.IsNullOrWhiteSpace(_coordinator.CurrentOrder?.WorkOrder))
             {
-                btnTrackIn.Enabled = true;
-                btnTrackOut.Enabled = false;
+                wo = _coordinator.CurrentOrder.WorkOrder;
             }
+            else if (IsMeasurementTestMode)
+            {
+                wo = string.IsNullOrWhiteSpace(txtWorkOrder.Text) ? "TEST" : txtWorkOrder.Text.Trim();
+            }
+            measurementPanel.LoadWorkOrder(wo);
+        }
+
+        /// <summary>
+        /// 依 EAP 配方組出的條件檔更新欄位；空字串代表本次沒有規則條件檔，欄位清空。
+        /// </summary>
+        private void ShowAutoConditionFile(string fullPath)
+        {
+            string display = ConditionDisplayName(fullPath);
+            _autoConditionText = display;
+            txtConditionFile.Text = display;
+            _conditionToolTip.SetToolTip(txtConditionFile, fullPath ?? string.Empty);
+        }
+
+        /// <summary>
+        /// 出站或移除工單時，欄位若仍是自動填入值就清空；OP 手動輸入的值保留。
+        /// </summary>
+        private void ClearAutoConditionFileIfUnchanged()
+        {
+            if (_autoConditionText.Length > 0 && string.Equals(txtConditionFile.Text.Trim(), _autoConditionText, StringComparison.Ordinal))
+            {
+                ShowAutoConditionFile(string.Empty);
+            }
+        }
+
+        /// <summary>
+        /// 取完整路徑的檔名並去掉副檔名，例如 c:\uPOL\Auto\ABC123\A\LV1\A LV1.cnd → A LV1。
+        /// 不使用 Path API，避免路徑含特殊字元時拋出例外。
+        /// </summary>
+        private static string ConditionDisplayName(string fullPath)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath)) return string.Empty;
+            string name = fullPath.Trim();
+            int slash = name.LastIndexOfAny(new[] { '\\', '/' });
+            if (slash >= 0) name = name.Substring(slash + 1);
+            int dot = name.LastIndexOf('.');
+            if (dot > 0) name = name.Substring(0, dot);
+            return name;
         }
 
         private void InitSampleData()
         {
-            // 預設填入範例資料
+#if !DEBUG
+            // 正式版不預填範例資料：12/07 機台曾把範例料號 MAT-ML-001 當 MaterialID 送給 EAP
+            return;
+#else
+            // 筆電測試版 (Debug) 預設填入範例資料，方便測試
             txtWorkOrder.Text = "WO2026091601";
             txtBatchNo.Text = "B2026091601";
             txtPartNo.Text = "MAT-ML-001";
@@ -618,6 +759,7 @@ namespace MitsubishiLaserMES.WinForms.Forms
             txtRecipeId.Text = "RECIPE_MITSUBISHI_01";
             txtConditionFile.Text = "";
             txtIsTrackedIn.Text = "未進站";
+#endif
         }
 
         private void DoRemoveSelectedTrackedInOrder()
@@ -692,6 +834,8 @@ namespace MitsubishiLaserMES.WinForms.Forms
                 btnTrackIn.Enabled = true;
                 btnTrackOut.Enabled = false;
             }
+
+            RefreshMeasurementWorkOrder();
         }
 
         private void UpdateEapLed()
@@ -720,29 +864,292 @@ namespace MitsubishiLaserMES.WinForms.Forms
             return true;
         }
 
-        private void UpdateStatusLamps(MachineStatusLight light)
-        {
-            pnlLampGreen.BackColor = Color.DarkGreen;
-            pnlLampYellow.BackColor = Color.DarkGoldenrod;
-            pnlLampRed.BackColor = Color.DarkRed;
+        #region OPC 即時讀值
 
-            switch (light)
+        /// <summary>輪詢項目超過此時間未更新即視為舊值 (毫秒)。</summary>
+        private const int LiveValueStaleMs = 5000;
+
+        private const int AlarmSlotCount = 10;
+
+        private static readonly string TagOpcMode = LaserOpcNodeCatalog.Get(LaserOpcNode.MachineOpcMode).SpecTag;
+        private static readonly string TagStatusCode = LaserOpcNodeCatalog.Get(LaserOpcNode.MachineStatusCode).SpecTag;
+        private static readonly string TagLampGreen = LaserOpcNodeCatalog.Get(LaserOpcNode.WarningLampGreen).SpecTag;
+        private static readonly string TagLampYellow = LaserOpcNodeCatalog.Get(LaserOpcNode.WarningLampYellow).SpecTag;
+        private static readonly string TagLampRed = LaserOpcNodeCatalog.Get(LaserOpcNode.WarningLampRed).SpecTag;
+        private static readonly string TagProcessed = LaserOpcNodeCatalog.Get(LaserOpcNode.ProcessedCount).SpecTag;
+        private static readonly string TagScheduled = LaserOpcNodeCatalog.Get(LaserOpcNode.ScheduledCount).SpecTag;
+        private static readonly string TagLotId = LaserOpcNodeCatalog.Get(LaserOpcNode.ActiveLotId).SpecTag;
+        private static readonly string TagProgram = LaserOpcNodeCatalog.Get(LaserOpcNode.ActiveProgramFile).SpecTag;
+        private static readonly string TagRecipeReq = LaserOpcNodeCatalog.Get(LaserOpcNode.GetRecipeRequest).SpecTag;
+        private static readonly string TagRemoteLot = LaserOpcNodeCatalog.Get(LaserOpcNode.RemoteLotId).SpecTag;
+
+        /// <summary>每輪輪詢都會讀取的主要項目 (不含警報)。</summary>
+        private static readonly string[] MainTags =
+        {
+            TagOpcMode, TagStatusCode, TagLampGreen, TagLampYellow, TagLampRed,
+            TagProcessed, TagScheduled, TagLotId, TagProgram, TagRecipeReq
+        };
+
+        private static readonly string[] AlarmNoTags = Enumerable.Range(0, AlarmSlotCount)
+            .Select(i => LaserOpcNodeCatalog.FormatGroupTag(LaserOpcNodeGroup.Alarm, i, "No")).ToArray();
+
+        /// <summary>僅在有配方要求或新警報時才讀取的項目，不適用逾時判斷。</summary>
+        private static readonly string[] OnDemandTags = new[] { TagRemoteLot }
+            .Concat(Enumerable.Range(0, AlarmSlotCount)
+                .Select(i => LaserOpcNodeCatalog.FormatGroupTag(LaserOpcNodeGroup.Alarm, i, "Message"))).ToArray();
+
+        private enum LiveState { NotRead, Ok, Failed, Stale }
+
+        private void InitLiveValues()
+        {
+            foreach (string tag in MainTags.Concat(AlarmNoTags).Concat(OnDemandTags))
             {
-                case MachineStatusLight.AutoRunning:
-                    pnlLampGreen.BackColor = Color.LimeGreen;
-                    break;
-                case MachineStatusLight.Alarm:
-                case MachineStatusLight.SafetyStop:
-                case MachineStatusLight.QualityStop:
-                    pnlLampRed.BackColor = Color.Red;
-                    break;
-                default:
-                    pnlLampYellow.BackColor = Color.Gold;
-                    break;
+                dgvLiveValues.Rows[dgvLiveValues.Rows.Add(tag)].Tag = tag;
             }
 
-            lblMachineState.Text = $"機台狀態代碼: [{(int)light}] {light}";
+            btnExportLiveValues.Click += (s, e) => ExportLiveValues();
+            tmrLiveValues.Tick += (s, e) => RefreshLiveValues();
+            RefreshLiveValues();
+            tmrLiveValues.Start();
         }
+
+        private string L(string zh, string en)
+        {
+            return _isEnglish ? en : zh;
+        }
+
+        private static LiveState GetLiveState(IDictionary<string, OpcLiveValue> values, string tag)
+        {
+            if (!values.TryGetValue(tag, out var value)) return LiveState.NotRead;
+            if (!value.Succeeded) return LiveState.Failed;
+            return value.AgeMs > LiveValueStaleMs && !OnDemandTags.Contains(tag) ? LiveState.Stale : LiveState.Ok;
+        }
+
+        private static string FormatLiveValue(object value)
+        {
+            return Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        }
+
+        private static bool TryToInt(object value, out int number)
+        {
+            return int.TryParse(FormatLiveValue(value), out number);
+        }
+
+        private static string StatusName(int code)
+        {
+            return Enum.IsDefined(typeof(MitsubishiMachineStatusCode), code) ? ((MitsubishiMachineStatusCode)code).ToString() : "?";
+        }
+
+        /// <summary>以最近讀值更新即時讀值頁籤與主畫面；只讀記憶體複本，不會向機台發出讀取。</summary>
+        private void RefreshLiveValues()
+        {
+            var values = _coordinator.OpcService.GetLiveValues();
+            RefreshLiveGrid(values);
+            RefreshOpcStatus(values);
+        }
+
+        private void RefreshLiveGrid(IDictionary<string, OpcLiveValue> values)
+        {
+            int ok = 0, failed = 0, stale = 0;
+            foreach (DataGridViewRow row in dgvLiveValues.Rows)
+            {
+                string tag = (string)row.Tag;
+                LiveState state = GetLiveState(values, tag);
+                values.TryGetValue(tag, out var value);
+
+                string result;
+                Color back;
+                switch (state)
+                {
+                    case LiveState.Ok: ok++; result = L("成功", "OK"); back = Color.White; break;
+                    case LiveState.Failed: failed++; result = L("失敗", "Failed"); back = Color.MistyRose; break;
+                    case LiveState.Stale: stale++; result = L("未更新", "Stale"); back = Color.Gainsboro; break;
+                    default: result = L("尚未讀取", "Not read"); back = Color.White; break;
+                }
+
+                bool hasValue = value != null && value.LastSuccessTime.HasValue;
+                SetCell(row, colLiveValue, !hasValue ? "—" : (value.Value == null ? L("(無資料)", "(null)") : FormatLiveValue(value.Value)));
+                SetCell(row, colLiveMeaning, DescribeLiveValue(tag, hasValue ? value.Value : null));
+                SetCell(row, colLiveResult, result);
+                SetCell(row, colLiveTime, hasValue ? value.LastSuccessTime.Value.ToString("MM/dd HH:mm:ss") : "—");
+                SetCell(row, colLiveError, value == null ? string.Empty : value.Error ?? string.Empty);
+                if (row.DefaultCellStyle.BackColor != back)
+                {
+                    // 選取列維持狀態底色，避免失敗標示被選取顏色蓋住
+                    row.DefaultCellStyle.BackColor = back;
+                    row.DefaultCellStyle.SelectionBackColor = back;
+                    row.DefaultCellStyle.SelectionForeColor = Color.Black;
+                }
+            }
+
+            SetText(lblLiveSummary, values.Count == 0
+                ? L("尚未讀取", "Not read")
+                : L($"成功 {ok}　失敗 {failed}　未更新 {stale}", $"OK {ok}   Failed {failed}   Stale {stale}"));
+        }
+
+        private void RefreshOpcStatus(IDictionary<string, OpcLiveValue> values)
+        {
+            bool connected = _coordinator.OpcService.IsConnected;
+            bool mainFailed = MainTags.Any(t => GetLiveState(values, t) == LiveState.Failed);
+            bool mainStale = MainTags.Any(t => GetLiveState(values, t) == LiveState.Stale);
+
+            string conn;
+            if (!connected) conn = L("離線中", "Offline");
+            else if (mainFailed) conn = L("已連線，但讀取失敗", "Connected, read failed");
+            else if (mainStale) conn = L("已連線，但讀值未更新", "Connected, stale data");
+            else if (_coordinator.OpcService.IsVirtual) conn = L("已連線 (虛擬模擬器)", "Connected (virtual)");
+            else conn = L("已連線 (實機)", "Connected (machine)");
+            SetText(lblOpcConn, L("OPC 連線: ", "OPC: ") + conn);
+            lblOpcConn.ForeColor = connected && !mainFailed && !mainStale ? Color.DarkGreen : Color.DarkRed;
+
+            SetText(lblMachineState, L("機台狀態代碼: ", "Status: ") + MainValueText(values, TagStatusCode,
+                v => TryToInt(v, out int code) ? $"[{code}] {StatusName(code)}" : FormatLiveValue(v)));
+            SetText(lblProgress, L("加工計數: ", "Count: ") + MainValueText(values, TagProcessed, FormatLiveValue)
+                + " / " + MainValueText(values, TagScheduled, FormatLiveValue));
+            SetText(lblActivePrg, L("目前加工程式: ", "Program: ") + MainValueText(values, TagProgram,
+                v => FormatLiveValue(v).Length == 0 ? L("無", "None") : FormatLiveValue(v)));
+
+            UpdateLamp(pnlLampGreen, values, TagLampGreen, Color.LimeGreen, Color.DarkGreen);
+            UpdateLamp(pnlLampYellow, values, TagLampYellow, Color.Gold, Color.DarkGoldenrod);
+            UpdateLamp(pnlLampRed, values, TagLampRed, Color.Red, Color.DarkRed);
+
+            bool alarmOk = connected && AlarmNoTags.All(t => GetLiveState(values, t) == LiveState.Ok);
+            bool alarmFailed = AlarmNoTags.Any(t => GetLiveState(values, t) == LiveState.Failed);
+            SetText(lblAlarmReadFailed, alarmFailed
+                ? L("警報讀取失敗，清單不可作為依據", "Alarm read failed. The list is not reliable.")
+                : L("警報尚未讀取或未更新，清單不可作為依據", "Alarms not read or stale. The list is not reliable."));
+            lblAlarmReadFailed.Visible = !alarmOk;
+        }
+
+        /// <summary>主畫面數值：僅在讀值有效時顯示，避免將舊值誤認為現值。</summary>
+        private string MainValueText(IDictionary<string, OpcLiveValue> values, string tag, Func<object, string> format)
+        {
+            switch (GetLiveState(values, tag))
+            {
+                case LiveState.Ok: return values[tag].Value == null ? L("(無資料)", "(null)") : format(values[tag].Value);
+                case LiveState.Failed: return L("讀取失敗", "Failed");
+                case LiveState.Stale: return L("未更新", "Stale");
+                default: return L("尚未讀取", "Not read");
+            }
+        }
+
+        private static void UpdateLamp(Panel lamp, IDictionary<string, OpcLiveValue> values, string tag, Color on, Color off)
+        {
+            // 讀值無效時以灰色表示，避免誤認為熄燈
+            lamp.BackColor = GetLiveState(values, tag) == LiveState.Ok && values[tag].Value != null
+                ? (IsTrue(values[tag].Value) ? on : off)
+                : Color.LightGray;
+        }
+
+        private static bool IsTrue(object value)
+        {
+            if (value is bool flag) return flag;
+            return TryToInt(value, out int number) ? number != 0 : string.Equals(FormatLiveValue(value), "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private string DescribeLiveValue(string tag, object value)
+        {
+            string text = string.Empty;
+            if (tag == TagOpcMode)
+            {
+                if (TryToInt(value, out int mode))
+                    text = Enum.IsDefined(typeof(MitsubishiOpcMode), mode) ? ((MitsubishiOpcMode)mode).ToString() : "?";
+                return JoinDescription(L("運作模式", "OPC mode"), text);
+            }
+            if (tag == TagStatusCode)
+            {
+                if (TryToInt(value, out int code)) text = StatusName(code);
+                return JoinDescription(L("機台狀態", "Machine status"), text);
+            }
+            if (tag == TagLampGreen || tag == TagLampYellow || tag == TagLampRed)
+            {
+                if (value != null) text = IsTrue(value) ? L("亮", "On") : L("滅", "Off");
+                return JoinDescription(tag == TagLampGreen ? L("綠燈", "Green lamp") : tag == TagLampYellow ? L("黃燈", "Yellow lamp") : L("紅燈", "Red lamp"), text);
+            }
+            if (tag == TagProcessed) return L("已加工數", "Processed count");
+            if (tag == TagScheduled) return L("預定數", "Scheduled count");
+            if (tag == TagLotId) return L("批號", "Lot ID");
+            if (tag == TagProgram) return L("加工程式", "Program file");
+            if (tag == TagRecipeReq)
+            {
+                if (value != null) text = IsTrue(value) ? L("要求中", "Requested") : L("無要求", "None");
+                return JoinDescription(L("機台要求配方", "Recipe request"), text);
+            }
+            if (tag == TagRemoteLot) return L("要求配方的批號 (有要求時才讀取)", "Requested lot (read on request)");
+            if (AlarmNoTags.Contains(tag))
+            {
+                if (TryToInt(value, out int no)) text = no > 0 ? L("有警報", "Alarm") : L("無警報", "None");
+                return JoinDescription(L("警報碼", "Alarm code"), text);
+            }
+            return L("警報訊息 (有新警報時才讀取)", "Alarm message (read on new alarm)");
+        }
+
+        private static string JoinDescription(string name, string text)
+        {
+            return text.Length == 0 ? name : name + ": " + text;
+        }
+
+        // 僅在內容變動時寫入，避免每秒重繪造成閃爍
+        private static void SetCell(DataGridViewRow row, DataGridViewColumn column, string text)
+        {
+            if (!string.Equals(row.Cells[column.Index].Value as string, text, StringComparison.Ordinal))
+                row.Cells[column.Index].Value = text;
+        }
+
+        private static void SetText(Control control, string text)
+        {
+            if (control.Text != text) control.Text = text;
+        }
+
+        private void ExportLiveValues()
+        {
+            // 先取得按下當時的內容，避免選擇檔案期間數值改變
+            var csv = new System.Text.StringBuilder();
+            DateTime exportTime = DateTime.Now;
+            csv.AppendLine(string.Join(",", new[] { L("匯出時間", "Exported at"), exportTime.ToString("yyyy-MM-dd HH:mm:ss"), lblOpcConn.Text }.Select(EscapeCsv)));
+            csv.AppendLine(string.Join(",", dgvLiveValues.Columns.Cast<DataGridViewColumn>().Select(c => EscapeCsv(c.HeaderText))));
+            foreach (DataGridViewRow row in dgvLiveValues.Rows)
+            {
+                csv.AppendLine(string.Join(",", row.Cells.Cast<DataGridViewCell>().Select(c => EscapeCsv(c.Value as string))));
+            }
+
+            using var dialog = new SaveFileDialog
+            {
+                Filter = "CSV (*.csv)|*.csv",
+                FileName = "OpcLiveValues_" + exportTime.ToString("yyyyMMdd_HHmmss") + ".csv"
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+            try
+            {
+                System.IO.File.WriteAllText(dialog.FileName, csv.ToString(), new System.Text.UTF8Encoding(true));
+                MessageBox.Show(this, L("匯出完成：", "Exported: ") + dialog.FileName, L("提示", "Info"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, L("匯出失敗：", "Export failed: ") + ex.Message, L("錯誤", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private static string EscapeCsv(string text)
+        {
+            return "\"" + (text ?? string.Empty).Replace("\"", "\"\"") + "\"";
+        }
+
+        private void ApplyLiveValueLanguage()
+        {
+            tabLiveValues.Text = L("OPC 即時讀值", "OPC Live Values");
+            btnExportLiveValues.Text = L("匯出目前讀值", "Export Values");
+            colLiveTag.HeaderText = L("項目", "Tag");
+            colLiveValue.HeaderText = L("目前值", "Value");
+            colLiveMeaning.HeaderText = L("說明", "Description");
+            colLiveResult.HeaderText = L("結果", "Result");
+            colLiveTime.HeaderText = L("最後成功時間", "Last Success");
+            colLiveError.HeaderText = L("錯誤", "Error");
+            RefreshLiveValues();
+        }
+
+        #endregion
 
         private void UpdateModeButtons(MitsubishiOpcMode mode)
         {
@@ -757,6 +1164,73 @@ namespace MitsubishiLaserMES.WinForms.Forms
             if (dgvMqttLogs.Rows.Count > 100)
             {
                 dgvMqttLogs.Rows.RemoveAt(dgvMqttLogs.Rows.Count - 1);
+            }
+        }
+
+        // 目前提示所屬的工單；同時有多張進站工單時，只由同一張工單的「清除」隱藏提示
+        private string _machineRecipeStatusWorkOrder = string.Empty;
+
+        /// <summary>
+        /// 更新工單作業區的機台配方提示：黃 = 等待 OP 於機台輸入 LotID、綠 = 機台已換好、紅 = 需確認機台畫面。
+        /// </summary>
+        private void ShowMachineRecipeStatus(string workOrder, MachineRecipeState state, string message)
+        {
+            if (state == MachineRecipeState.Cleared)
+            {
+                if (lblMachineRecipeStatus.Visible
+                    && !string.Equals(_machineRecipeStatusWorkOrder, workOrder, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                lblMachineRecipeStatus.Visible = false;
+                _machineRecipeStatusWorkOrder = string.Empty;
+                return;
+            }
+
+            switch (state)
+            {
+                case MachineRecipeState.Waiting:
+                    lblMachineRecipeStatus.BackColor = Color.Khaki;
+                    lblMachineRecipeStatus.ForeColor = Color.Black;
+                    break;
+                case MachineRecipeState.Loaded:
+                    lblMachineRecipeStatus.BackColor = Color.LightGreen;
+                    lblMachineRecipeStatus.ForeColor = Color.DarkGreen;
+                    break;
+                default:
+                    lblMachineRecipeStatus.BackColor = Color.LightCoral;
+                    lblMachineRecipeStatus.ForeColor = Color.DarkRed;
+                    break;
+            }
+
+            _machineRecipeStatusWorkOrder = workOrder ?? string.Empty;
+            // 「：」後換行，讓工單號碼 / 料號獨立一行，窄欄位也完整顯示
+            lblMachineRecipeStatus.Text = (message ?? string.Empty).Replace("：", "：\n");
+            FitMachineRecipeStatusLabel();
+            lblMachineRecipeStatus.Visible = true;
+            lblMachineRecipeStatus.BringToFront();
+            AppendLog($"[機台配方狀態] {message}");
+        }
+
+        /// <summary>
+        /// 依工單作業區目前高度調整提示框：OP 介面未啟用量測時群組只有約 330 高，
+        /// 提示框改為縮短並使用較小字體，避免被群組底部切掉。
+        /// </summary>
+        private void FitMachineRecipeStatusLabel()
+        {
+            const int FullHeight = 170;
+            const int MinHeight = 40;
+            int available = grpOrderActions.ClientSize.Height - lblMachineRecipeStatus.Top - 8;
+            int height = Math.Max(MinHeight, Math.Min(FullHeight, available));
+            if (lblMachineRecipeStatus.Height != height)
+            {
+                lblMachineRecipeStatus.Height = height;
+            }
+
+            float size = height < 110 ? 9F : 12F;
+            if (Math.Abs(lblMachineRecipeStatus.Font.Size - size) > 0.01F)
+            {
+                lblMachineRecipeStatus.Font = new Font(lblMachineRecipeStatus.Font.FontFamily, size, FontStyle.Bold);
             }
         }
 
@@ -847,6 +1321,7 @@ namespace MitsubishiLaserMES.WinForms.Forms
                 lblTestSheet.Text = "加工片數:";
                 btnRoleSwitch.Text = _isEngineerMode ? "工程師模式" : "OP 模式";
             }
+            ApplyLiveValueLanguage();
         }
 
         private void SafeInvoke(Action action)
@@ -915,19 +1390,13 @@ namespace MitsubishiLaserMES.WinForms.Forms
                 }
             }
 
+            // 量測區啟用時，OP 介面也要顯示量測區，工單資訊不再撐滿整頁
+            bool measurementEnabled = _config?.Measurement?.Enabled ?? false;
+            bool fixedCards = isEngineer || measurementEnabled;
+            ApplyWorkOrderLayout(isEngineer, fixedCards);
+
             if (isEngineer)
             {
-                this.MinimumSize = new Size(1180, 800);
-                if (this.WindowState == FormWindowState.Normal)
-                    this.ClientSize = new Size(1164, 761);
-
-                tabMain.Height = this.ClientSize.Height - 115 - 140;
-                grpOrderInfo.Height = 235;
-                grpTrackedInList.Height = 235;
-
-                grpOrderInfo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                grpTrackedInList.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-
                 btnRoleSwitch.Text = _isEnglish ? "Engineer" : "工程師模式";
                 btnRoleSwitch.BackColor = Color.MistyRose;
                 btnRoleSwitch.ForeColor = Color.DarkRed;
@@ -935,22 +1404,71 @@ namespace MitsubishiLaserMES.WinForms.Forms
             }
             else
             {
-                this.MinimumSize = new Size(1180, 550);
-                if (this.WindowState == FormWindowState.Normal)
-                    this.ClientSize = new Size(1164, 512);
-
-                tabMain.Height = this.ClientSize.Height - 115 - 12;
-                int cardHeight = tabWorkOrder.ClientSize.Height - 20;
-                grpOrderInfo.Height = cardHeight;
-                grpTrackedInList.Height = cardHeight;
-
-                grpOrderInfo.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-                grpTrackedInList.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Right;
-
                 btnRoleSwitch.Text = _isEnglish ? "OP Mode" : "OP 模式";
                 btnRoleSwitch.BackColor = Color.WhiteSmoke;
                 btnRoleSwitch.ForeColor = Color.DimGray;
                 this.Text = "MES - 2026/09/16 [OP 作業介面]";
+            }
+        }
+
+        /// <summary>工單資訊/已進站清單卡片固定高度 (量測區與 OPC 區接在下方)。</summary>
+        private const int WorkOrderCardHeight = 235;
+
+        /// <summary>TabControl 頁籤列與邊框佔用的高度。</summary>
+        private const int TabChromeHeight = 30;
+
+        /// <summary>
+        /// 依角色與量測設定排版「工單功能」頁並調整視窗高度：
+        /// 工單資訊 → 量測區 (啟用時) → OPC 區 (工程師)，執行結果 (工程師) 固定在視窗下方。
+        /// 視窗高度以內容所需為準，但不超過螢幕工作區；放不下時由工單頁捲軸捲動，不會被切掉。
+        /// </summary>
+        private void ApplyWorkOrderLayout(bool isEngineer, bool fixedCards)
+        {
+            // 先捲回頂端，避免捲動位移影響控制項座標計算
+            tabWorkOrder.AutoScrollPosition = new Point(0, 0);
+
+            int contentBottom = 0;
+            if (fixedCards)
+            {
+                grpOrderInfo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+                grpTrackedInList.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+                grpOrderInfo.Height = WorkOrderCardHeight;
+                grpTrackedInList.Height = WorkOrderCardHeight;
+
+                // 量測停用時 OPC 區往上補位，不留空白
+                bool measurementEnabled = _config?.Measurement?.Enabled ?? false;
+                contentBottom = measurementEnabled ? measurementPanel.Bottom : grpOrderInfo.Bottom;
+                grpOpcStatus.Top = contentBottom + 6;
+                if (isEngineer)
+                    contentBottom = grpOpcStatus.Bottom;
+                contentBottom += 10;
+            }
+
+            // 執行結果區 (工程師) 佔用：本身高度 + 上下間距
+            int bottomArea = isEngineer ? grpResult.Height + 24 : 12;
+            int desiredClientHeight = fixedCards
+                ? tabMain.Top + TabChromeHeight + contentBottom + bottomArea
+                : 512; // 量測停用的 OP 介面維持原本精簡高度
+
+            int chrome = this.Height - this.ClientSize.Height;
+            int maxClientHeight = Screen.FromControl(this).WorkingArea.Height - chrome;
+            int clientHeight = Math.Max(400, Math.Min(desiredClientHeight, maxClientHeight));
+
+            this.MinimumSize = new Size(1180, Math.Min(isEngineer ? 800 : 550, clientHeight + chrome));
+            if (this.WindowState == FormWindowState.Normal)
+                this.ClientSize = new Size(1164, clientHeight);
+
+            tabMain.Height = this.ClientSize.Height - tabMain.Top - bottomArea;
+            tabWorkOrder.AutoScrollMinSize = new Size(0, contentBottom);
+
+            if (!fixedCards)
+            {
+                // 量測停用的 OP 介面：工單資訊撐滿整頁 (原行為)
+                int cardHeight = tabWorkOrder.ClientSize.Height - 20;
+                grpOrderInfo.Height = cardHeight;
+                grpTrackedInList.Height = cardHeight;
+                grpOrderInfo.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+                grpTrackedInList.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Right;
             }
         }
 

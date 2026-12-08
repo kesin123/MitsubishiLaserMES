@@ -41,7 +41,7 @@ namespace MitsubishiLaserMES.Core.Simulator
         float TableAdsorbPressure { get; }
         float LensTemp { get; }
 
-        IReadOnlyList<SimulatorAlarmItem> Alarms { get; }
+        IList<SimulatorAlarmItem> Alarms { get; }
 
         event Action StateChanged;
         event Action<string> LogEmitted;

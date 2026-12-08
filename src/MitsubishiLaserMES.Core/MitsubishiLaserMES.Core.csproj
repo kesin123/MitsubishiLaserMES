@@ -1,18 +1,38 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- net40：機台 (Windows Embedded Standard 7) 使用；net6.0：僅供開發機的 OPC Server 模擬器 -->
   <PropertyGroup>
-    <TargetFramework>net6.0</TargetFramework>
-    <Platforms>x86</Platforms>
+    <TargetFrameworks>net40;net6.0</TargetFrameworks>
     <PlatformTarget>x86</PlatformTarget>
+    <Platforms>AnyCPU;x86</Platforms>
+    <LangVersion>12.0</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
-    <Platforms>AnyCPU;x86</Platforms>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net40'">
+    <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MQTTnet" Version="4.3.7.1207" />
-    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua" Version="1.5.378.156" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+
+  <!-- OPC Server 僅存在於開發機的模擬器 -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net6.0'">
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua" Version="1.5.378.156" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net40'">
+    <!-- .NET 4.0 沒有 System.Net.Http，因此不使用 ImplicitUsings 的預設清單 -->
+    <Using Include="System" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.IO" />
+    <Using Include="System.Linq" />
+    <Using Include="System.Threading" />
+    <Using Include="System.Threading.Tasks" />
+    <Compile Remove="Opc\Server\**" />
   </ItemGroup>
 
   <ItemGroup>

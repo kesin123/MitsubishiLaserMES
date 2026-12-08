@@ -3,7 +3,9 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using MitsubishiLaserMES.Core.Simulator;
+#if !NET40
 using MitsubishiLaserMES.Core.Opc.Server;
+#endif
 using MitsubishiLaserOpc.Enums;
 
 namespace MitsubishiLaser.Simulator.Forms
@@ -11,7 +13,9 @@ namespace MitsubishiLaser.Simulator.Forms
     public partial class SimulatorMainForm : Form
     {
         private readonly ILaserMachineSimulator _simulator;
+#if !NET40
         private LaserOpcServerHost _opcServerHost;
+#endif
 
         public SimulatorMainForm() : this(LaserMachineSimulatorEngine.SharedInstance)
         {
@@ -84,15 +88,15 @@ namespace MitsubishiLaser.Simulator.Forms
             };
 
             // 運轉控制
-            btnStartRun.Click += (s, e) => Task.Run(() => _simulator.StartSchedule());
-            btnStopRun.Click += (s, e) => Task.Run(() => _simulator.StopSchedule());
-            btnSimFailTarget.Click += (s, e) => Task.Run(() => _simulator.SimulateTargetFailure());
+            btnStartRun.Click += (s, e) => TaskCompat.Run(() => _simulator.StartSchedule());
+            btnStopRun.Click += (s, e) => TaskCompat.Run(() => _simulator.StopSchedule());
+            btnSimFailTarget.Click += (s, e) => TaskCompat.Run(() => _simulator.SimulateTargetFailure());
 
             // 模式切換
-            btnSetOffline.Click += (s, e) => Task.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.Offline));
-            btnSetLocal.Click += (s, e) => Task.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.OnlineLocal));
-            btnSetSemiAuto.Click += (s, e) => Task.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.OnlineSemiAuto));
-            btnSetAuto.Click += (s, e) => Task.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.OnlineAuto));
+            btnSetOffline.Click += (s, e) => TaskCompat.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.Offline));
+            btnSetLocal.Click += (s, e) => TaskCompat.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.OnlineLocal));
+            btnSetSemiAuto.Click += (s, e) => TaskCompat.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.OnlineSemiAuto));
+            btnSetAuto.Click += (s, e) => TaskCompat.Run(() => _simulator.SetOperatingMode(MachineOperatingMode.OnlineAuto));
 
             // 警報觸發
             btnTriggerAlarm.Click += (s, e) =>
@@ -136,10 +140,18 @@ namespace MitsubishiLaser.Simulator.Forms
             {
                 _simulator.StateChanged -= OnSimulatorStateChanged;
                 _simulator.LogEmitted -= OnSimulatorLogEmitted;
+#if !NET40
                 _opcServerHost?.Stop();
+#endif
             };
         }
 
+#if NET40
+        private void StartOpcServer()
+        {
+            OnSimulatorLogEmitted("[OPC Server] 內嵌模式僅提供程式內模擬，不開啟 OPC UA 伺服器。");
+        }
+#else
         private async void StartOpcServer()
         {
             try
@@ -154,6 +166,7 @@ namespace MitsubishiLaser.Simulator.Forms
                 OnSimulatorLogEmitted($"[OPC Server 啟動失敗] {ex.Message}");
             }
         }
+#endif
 
         private void OnSimulatorStateChanged()
         {

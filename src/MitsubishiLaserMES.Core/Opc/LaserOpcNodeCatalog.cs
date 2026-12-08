@@ -10,8 +10,8 @@ namespace MitsubishiLaserOpc.Nodes
 
 public static class LaserOpcNodeCatalog
 {
-    private static readonly IReadOnlyDictionary<LaserOpcNode, NodeDescriptor> Nodes = Build();
-    private static readonly IReadOnlyDictionary<LaserOpcNodeGroup, NodeGroupDescriptor> Groups = new Dictionary<LaserOpcNodeGroup, NodeGroupDescriptor>
+    private static readonly IDictionary<LaserOpcNode, NodeDescriptor> Nodes = Build();
+    private static readonly IDictionary<LaserOpcNodeGroup, NodeGroupDescriptor> Groups = new Dictionary<LaserOpcNodeGroup, NodeGroupDescriptor>
     {
         [LaserOpcNodeGroup.Mask] = new NodeGroupDescriptor(LaserOpcNodeGroup.Mask, "MACHINE.Status.Mask.{index:000}.{field}", NodeDirection.MachineToHost, new[] { "Enable", "Dia" }, "Mask 001-012"),
         [LaserOpcNodeGroup.Alarm] = new NodeGroupDescriptor(LaserOpcNodeGroup.Alarm, "MACHINE.Status.Alarm.{index:000}.{field}", NodeDirection.MachineToHost, new[] { "Date", "Time", "No", "Message" }, "Alarm 000-009"),
@@ -27,8 +27,8 @@ public static class LaserOpcNodeCatalog
         [LaserOpcNodeGroup.SinsyukuLog] = new NodeGroupDescriptor(LaserOpcNodeGroup.SinsyukuLog, "MACHINE.Status.Log.sinsyuku.{stage}.{field}", NodeDirection.MachineToHost, new[] { "Date", "Time", "AdministrationNo", "SerialNo", "ExpansionRateX", "ExpansionRateY", "MainProgramFile", "ConditionFile", "Status", "Error", "OffsetX", "OffsetY", "Theta", "FeedHoldBlock", "EndBlock", "ExpansionRateSettingX", "ExpansionRateSettingY" }, "Shrinkage log"),
         [LaserOpcNodeGroup.TableLog] = new NodeGroupDescriptor(LaserOpcNodeGroup.TableLog, "MACHINE.Status.Log.table.{stage}.{field}", NodeDirection.MachineToHost, new[] { "Date", "Time", "Z", "X", "Y", "ZAverage", "ZRange", "ProcessingProgram", "ZAxis", "BaseWork", "RefWork", "ZWork" }, "Table log"),
     };
-    public static IReadOnlyCollection<NodeDescriptor> All => Nodes.Values.ToArray();
-    public static IReadOnlyCollection<int> MaintenanceItemIndexes { get; } = new[] { 0, 1, 2, 3, 4, 6, 7, 8, 9, 11 };
+    public static ICollection<NodeDescriptor> All => Nodes.Values.ToArray();
+    public static ICollection<int> MaintenanceItemIndexes { get; } = new[] { 0, 1, 2, 3, 4, 6, 7, 8, 9, 11 };
     public static NodeDescriptor Get(LaserOpcNode node) => Nodes[node];
     public static NodeGroupDescriptor GetGroup(LaserOpcNodeGroup group) => Groups[group];
     public static string FormatGroupTag(LaserOpcNodeGroup group, int index, string field)
@@ -48,7 +48,7 @@ public static class LaserOpcNodeCatalog
             .Replace("{field}", field);
     }
 
-    private static IReadOnlyDictionary<LaserOpcNode, NodeDescriptor> Build()
+    private static IDictionary<LaserOpcNode, NodeDescriptor> Build()
     {
         var nodes = ((LaserOpcNode[])Enum.GetValues(typeof(LaserOpcNode))).ToDictionary(
             node => node,

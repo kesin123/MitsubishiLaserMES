@@ -3,9 +3,6 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using MQTTnet;
-using MQTTnet.Client;
-using MQTTnet.Protocol;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using MitsubishiLaserMES.Core.Common;
@@ -23,7 +20,10 @@ namespace MitsubishiLaserMES.Core.Services.Eap
     {
         private readonly MqttSettings _settings;
         private readonly OfflineBufferService _bufferService;
-        private IMqttClient _mqttClient;
+        private Mqtt311Client _mqttClient;
+        private readonly object _clientLock = new object();
+        // 每次連線或主動斷線遞增；舊連線的重連排程與事件據此失效
+        private int _generation;
         private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pendingRequests
             = new ConcurrentDictionary<string, TaskCompletionSource<string>>();
 
@@ -64,79 +64,92 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                 return true;
             }
 
+            var client = new Mqtt311Client();
+            Mqtt311Client previous;
+            int generation;
+            lock (_clientLock)
+            {
+                generation = ++_generation;
+                previous = _mqttClient;
+                _mqttClient = client;
+            }
+            previous?.Dispose();
+
+            client.MessageReceived += HandleIncomingMessage;
+            client.ConnectionLost += reason => HandleDisconnected(generation, reason);
+
             try
             {
                 LogMessage?.Invoke($"[MQTT] 正在連線至 Broker {_settings.Server}:{_settings.Port}...");
-                var factory = new MqttFactory();
-                _mqttClient = factory.CreateMqttClient();
-
-                var builder = new MqttClientOptionsBuilder()
-                    .WithTcpServer(_settings.Server, _settings.Port)
-                    .WithClientId(string.IsNullOrWhiteSpace(_settings.ClientId) ? Guid.NewGuid().ToString("N") : _settings.ClientId)
-                    .WithCleanSession();
-
-                if (!string.IsNullOrWhiteSpace(_settings.Username))
+                string clientId = string.IsNullOrWhiteSpace(_settings.ClientId) ? Guid.NewGuid().ToString("N") : _settings.ClientId;
+                // 於背景工作內接住例外再回到本方法處理，避免偵錯器判定為未處理而中斷
+                Exception connectError = await TaskCompat.Run(() =>
                 {
-                    builder.WithCredentials(_settings.Username, _settings.Password);
-                }
+                    try
+                    {
+                        client.Connect(_settings.Server, _settings.Port, clientId, _settings.Username, _settings.Password);
+                        return (Exception)null;
+                    }
+                    catch (Exception ex)
+                    {
+                        return ex;
+                    }
+                }).ConfigureAwait(false);
+                if (connectError != null)
+                    throw new InvalidOperationException(connectError.Message, connectError);
 
-                _mqttClient.ApplicationMessageReceivedAsync += HandleIncomingMessageAsync;
-                _mqttClient.DisconnectedAsync += HandleDisconnectedAsync;
-
-                var connectResult = await _mqttClient.ConnectAsync(builder.Build(), cancellationToken).ConfigureAwait(false);
-                if (connectResult.ResultCode == MqttClientConnectResultCode.Success)
+                await client.SubscribeAsync(_settings.CommandTopic, cancellationToken).ConfigureAwait(false);
+                if (!IsCurrent(generation))
                 {
-                    LogMessage?.Invoke($"[MQTT] 連線成功！正在訂閱指令主題: {_settings.CommandTopic}");
-                    await _mqttClient.SubscribeAsync(_settings.CommandTopic, MqttQualityOfServiceLevel.AtLeastOnce, cancellationToken).ConfigureAwait(false);
-
-                    ConnectionStateChanged?.Invoke(true);
-
-                    // 啟動存活檢測
-                    StartAliveCheck();
-
-                    // 補發離線暫存
-                    _ = FlushOfflineBufferAsync();
-
-                    return true;
-                }
-                else
-                {
-                    LogMessage?.Invoke($"[MQTT] 連線未成功: {connectResult.ReasonString}");
-                    ConnectionStateChanged?.Invoke(false);
+                    client.Dispose();
                     return false;
                 }
+
+                LogMessage?.Invoke($"[MQTT] 連線成功！已訂閱指令主題: {_settings.CommandTopic}");
+                ConnectionStateChanged?.Invoke(true);
+
+                // 啟動存活檢測
+                StartAliveCheck();
+
+                // 補發離線暫存
+                _ = FlushOfflineBufferAsync();
+
+                return true;
             }
             catch (Exception ex)
             {
+                client.Dispose();
+                if (!IsCurrent(generation)) return false;
+
                 LogMessage?.Invoke($"[MQTT 連線失敗] {ex.Message}");
                 ConnectionStateChanged?.Invoke(false);
+                ScheduleReconnect(generation);
                 return false;
             }
         }
 
-        public async Task DisconnectAsync()
+        public Task DisconnectAsync()
         {
             StopAliveCheck();
-            if (_mqttClient != null)
+            Mqtt311Client client;
+            lock (_clientLock)
             {
-                try
-                {
-                    if (_mqttClient.IsConnected)
-                    {
-                        await _mqttClient.DisconnectAsync().ConfigureAwait(false);
-                    }
-                }
-                catch { }
-                finally
-                {
-                    _mqttClient.Dispose();
-                    _mqttClient = null;
-                }
+                _generation++;
+                client = _mqttClient;
+                _mqttClient = null;
             }
+            client?.Dispose();
+
             IsAliveGreen = false;
             ConnectionStateChanged?.Invoke(false);
             AliveStatusChanged?.Invoke(false);
             LogMessage?.Invoke("[MQTT] 已斷開連線。");
+            return TaskCompat.CompletedTask;
+        }
+
+        private bool IsCurrent(int generation)
+        {
+            lock (_clientLock) return _generation == generation;
         }
 
         public async Task<TReply> SendRequestAsync<TReq, TReply>(TReq reqPayload, CancellationToken cancellationToken = default)
@@ -156,7 +169,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
             var envelope = new EapEnvelope<TReq>(reqPayload);
             var json = JsonConvert.SerializeObject(envelope, Formatting.None);
 
-            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tcs = new TaskCompletionSource<string>(TaskCompat.AsyncContinuations);
             _pendingRequests[reqPayload.TransactionID] = tcs;
 
             try
@@ -170,7 +183,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
 
                 // 設定 T1 逾時時間 (預設 45 秒)
                 int timeoutMs = _settings.TimeoutT1Ms > 0 ? _settings.TimeoutT1Ms : 45000;
-                using var timeoutCts = new CancellationTokenSource(timeoutMs);
+                using var timeoutCts = TaskCompat.CreateTimeoutSource(timeoutMs);
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
                 using (linkedCts.Token.Register(() => tcs.TrySetCanceled()))
@@ -264,7 +277,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
             var envelope = new EapEnvelope<TReq>(reqPayload);
             var json = JsonConvert.SerializeObject(envelope, Formatting.None);
 
-            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tcs = new TaskCompletionSource<string>(TaskCompat.AsyncContinuations);
             _pendingRequests[reqPayload.TransactionID] = tcs;
 
             try
@@ -278,7 +291,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
 
                 // 設定 T1 逾時時間 (預設 45 秒)
                 int timeoutMs = _settings.TimeoutT1Ms > 0 ? _settings.TimeoutT1Ms : 45000;
-                using var timeoutCts = new CancellationTokenSource(timeoutMs);
+                using var timeoutCts = TaskCompat.CreateTimeoutSource(timeoutMs);
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
                 using (linkedCts.Token.Register(() => tcs.TrySetCanceled()))
@@ -357,21 +370,15 @@ namespace MitsubishiLaserMES.Core.Services.Eap
 
         private async Task PublishRawAsync(string topic, string json, CancellationToken cancellationToken = default)
         {
-            var msg = new MqttApplicationMessageBuilder()
-                .WithTopic(topic)
-                .WithPayload(json)
-                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
-                .Build();
-
-            await _mqttClient.PublishAsync(msg, cancellationToken).ConfigureAwait(false);
+            Mqtt311Client client = _mqttClient;
+            if (client == null) throw new InvalidOperationException("EAP MQTT 尚未連線，無法發送訊息。");
+            await client.PublishAsync(topic, json, cancellationToken).ConfigureAwait(false);
             MessageSentLog?.Invoke(topic, json);
             LogService.Instance.Debug("MQTT-TX", $"[Topic: {topic}] {json}", _settings.EqID);
         }
 
-        private Task HandleIncomingMessageAsync(MqttApplicationMessageReceivedEventArgs e)
+        private void HandleIncomingMessage(string topic, string payloadStr)
         {
-            string topic = e.ApplicationMessage.Topic;
-            string payloadStr = Encoding.UTF8.GetString(e.ApplicationMessage.PayloadSegment);
             MessageReceivedLog?.Invoke(topic, payloadStr);
             LogService.Instance.Debug("MQTT-RX", $"[Topic: {topic}] {payloadStr}", _settings.EqID);
 
@@ -397,7 +404,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                 if (isReplyMessage && !string.IsNullOrEmpty(transactionId) && _pendingRequests.TryGetValue(transactionId, out var tcs))
                 {
                     tcs.TrySetResult(payloadObj.ToString());
-                    return Task.CompletedTask;
+                    return;
                 }
 
                 // 3. BC 發起的 AreYouThere -> EQ 回覆 IamHere
@@ -413,7 +420,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                         Date = DateTimeUtils.NowEapDate()
                     };
                     _ = PublishProtocolReportAsync(reply, false);
-                    return Task.CompletedTask;
+                    return;
                 }
 
                 // 4. BC 時間校正 TimeCalibrate
@@ -430,34 +437,25 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                         RtnResult = RtnResult.PASS
                     };
                     _ = PublishProtocolReportAsync(reply, false);
-                    return Task.CompletedTask;
+                    return;
                 }
 
                 // 5. BC 遠端指令 RemoteCMD (支援交握雷射機配方後非同步回覆)
                 if (string.Equals(cmd, "RemoteCMD", StringComparison.OrdinalIgnoreCase))
                 {
-                    RemoteCMDMessage remoteCmd = null;
-                    try
+                    RemoteCmdMessageEx remoteCmd;
+                    string parseError;
+                    if (!TryParseRemoteCommand(payloadObj, out remoteCmd, out parseError))
                     {
-                        remoteCmd = JsonConvert.DeserializeObject<RemoteCMDMessage>(payloadObj.ToString());
-                    }
-                    catch { }
-
-                    if (remoteCmd == null)
-                    {
-                        remoteCmd = new RemoteCMDMessage
-                        {
-                            TransactionID = transactionId,
-                            Machine = _settings.EqID,
-                            Date = DateTimeUtils.NowEapDate()
-                        };
+                        RejectRemoteCommand(payloadObj, transactionId, parseError);
+                        return;
                     }
 
                     RemoteCommandReceived?.Invoke(remoteCmd);
 
                     if (RemoteCommandHandler != null)
                     {
-                        _ = Task.Run(async () =>
+                        _ = TaskCompat.Run(async () =>
                         {
                             try
                             {
@@ -489,7 +487,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                         };
                         _ = PublishProtocolReportAsync(reply, false);
                     }
-                    return Task.CompletedTask;
+                    return;
                 }
 
                 // 6. BC 遠端訊息 TerminalDisplay
@@ -515,7 +513,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                         RtnResult = RtnResult.PASS
                     };
                     _ = PublishProtocolReportAsync(reply, false);
-                    return Task.CompletedTask;
+                    return;
                 }
             }
             catch (Exception ex)
@@ -523,39 +521,93 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                 LogMessage?.Invoke($"[MQTT 處理訊息失敗] {ex.Message}");
             }
 
-            return Task.CompletedTask;
+            return;
         }
 
-        private Task HandleDisconnectedAsync(MqttClientDisconnectedEventArgs e)
+        /// <summary>
+        /// 解析遠端指令。指令類型缺漏或任一欄位型別不符時一律視為失敗，
+        /// 因為列舉預設值為 PP_SELECT，猜測類型可能讓 STOP 變成配方下發。
+        /// </summary>
+        private static bool TryParseRemoteCommand(JObject payload, out RemoteCmdMessageEx command, out string error)
         {
+            command = null;
+            RemoteCommandType type;
+            if (!TryGetCommandType(payload, out type))
+            {
+                error = "RemoteCMDType is missing or invalid";
+                return false;
+            }
+
+            try
+            {
+                command = JsonConvert.DeserializeObject<RemoteCmdMessageEx>(payload.ToString());
+            }
+            catch (JsonException ex)
+            {
+                error = "RemoteCMD format invalid: " + ex.Message;
+                return false;
+            }
+
+            error = null;
+            return command != null;
+        }
+
+        private static bool TryGetCommandType(JObject payload, out RemoteCommandType type)
+        {
+            type = default(RemoteCommandType);
+            JToken token = payload.GetValue("RemoteCMDType", StringComparison.OrdinalIgnoreCase);
+            if (token == null || (token.Type != JTokenType.String && token.Type != JTokenType.Integer)) return false;
+            return Enum.TryParse(token.ToString(), true, out type) && Enum.IsDefined(typeof(RemoteCommandType), type);
+        }
+
+        private void RejectRemoteCommand(JObject payload, string transactionId, string error)
+        {
+            LogMessage?.Invoke($"[RemoteCMD 格式錯誤] {error}，回覆 FAIL，不執行任何動作。");
+            RemoteCommandType type;
+            TryGetCommandType(payload, out type);
+            var reply = new ReplyRemoteCMDMessage
+            {
+                TransactionID = transactionId,
+                Machine = _settings.EqID,
+                Date = DateTimeUtils.NowEapDate(),
+                RemoteCMDType = type,
+                RtnResult = RtnResult.FAIL,
+                RtnMsg = error
+            };
+            _ = PublishProtocolReportAsync(reply, false);
+        }
+
+        private void HandleDisconnected(int generation, string reason)
+        {
+            if (!IsCurrent(generation)) return;
+
             IsAliveGreen = false;
+            StopAliveCheck();
+            // 先排定重連，避免事件處理端的例外使重連遺失
+            ScheduleReconnect(generation);
             ConnectionStateChanged?.Invoke(false);
             AliveStatusChanged?.Invoke(false);
-            LogMessage?.Invoke($"[MQTT] 已自 Broker 斷線: {e.Reason}");
+            LogMessage?.Invoke($"[MQTT] 已自 Broker 斷線: {reason}");
+        }
 
-            // 自動重連
-            _ = Task.Run(async () =>
+        private void ScheduleReconnect(int generation)
+        {
+            _ = TaskCompat.Run(async () =>
             {
-                await Task.Delay(5000);
-                if (_mqttClient != null && !_mqttClient.IsConnected)
-                {
-                    LogMessage?.Invoke("[MQTT] 嘗試重新連線中...");
-                    try
-                    {
-                        await ConnectAsync().ConfigureAwait(false);
-                    }
-                    catch { }
-                }
-            });
+                await TaskCompat.Delay(5000).ConfigureAwait(false);
+                if (!IsCurrent(generation)) return;
 
-            return Task.CompletedTask;
+                LogMessage?.Invoke("[MQTT] 嘗試重新連線中...");
+                await ConnectAsync().ConfigureAwait(false);
+            });
         }
 
         private void StartAliveCheck()
         {
             StopAliveCheck();
-            _aliveCheckCts = new CancellationTokenSource();
-            _aliveCheckTask = Task.Run(() => AliveCheckLoopAsync(_aliveCheckCts.Token));
+            var cts = new CancellationTokenSource();
+            _aliveCheckCts = cts;
+            _aliveCheckTask = TaskCompat.Run(() => AliveCheckLoopAsync(cts.Token));
         }
 
         private void StopAliveCheck()
@@ -566,11 +618,11 @@ namespace MitsubishiLaserMES.Core.Services.Eap
         private async Task AliveCheckLoopAsync(CancellationToken token)
         {
             // 連線建立後先立即進行一次雙向心跳探測
-            _ = Task.Run(async () =>
+            _ = TaskCompat.Run(async () =>
             {
                 try
                 {
-                    await Task.Delay(500, token).ConfigureAwait(false);
+                    await TaskCompat.Delay(500, token).ConfigureAwait(false);
                     await SendAlivePingAsync(token).ConfigureAwait(false);
                 }
                 catch { }
@@ -580,7 +632,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
             {
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(_settings.AliveCheckIntervalSec), token).ConfigureAwait(false);
+                    await TaskCompat.Delay(TimeSpan.FromSeconds(_settings.AliveCheckIntervalSec), token).ConfigureAwait(false);
                     await SendAlivePingAsync(token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -627,7 +679,7 @@ namespace MitsubishiLaserMES.Core.Services.Eap
                 try
                 {
                     await PublishRawAsync(item.Topic, item.JsonContent).ConfigureAwait(false);
-                    await Task.Delay(100);
+                    await TaskCompat.Delay(100);
                 }
                 catch
                 {

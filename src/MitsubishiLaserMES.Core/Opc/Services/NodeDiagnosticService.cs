@@ -15,7 +15,7 @@ public sealed class NodeDiagnosticService
 {
     private readonly IOpcUaClient _client;
     public NodeDiagnosticService(IOpcUaClient client) => _client = client;
-    public IReadOnlyCollection<NodeDescriptor> GetAllNodes() => LaserOpcNodeCatalog.All;
+    public ICollection<NodeDescriptor> GetAllNodes() => LaserOpcNodeCatalog.All;
     public Task<OpcReadResult> ReadAsync(LaserOpcNode node, CancellationToken cancellationToken = default(CancellationToken)) { return _client.ReadAsync(LaserOpcNodeCatalog.Get(node), cancellationToken); }
     public async Task<OperationResult> WriteAsync(LaserOpcNode node, object value, CancellationToken cancellationToken = default(CancellationToken))
     {

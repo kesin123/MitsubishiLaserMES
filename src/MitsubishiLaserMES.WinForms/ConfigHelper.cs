@@ -31,8 +31,25 @@ namespace MitsubishiLaserMES.WinForms
             // 載入機台字典設定檔 (Dictionaries/DR0026.json)
             cfg.Profile = LoadEquipmentProfile(cfg.EquipmentProfilePath);
 
+#if DEBUG
+            ApplyLaptopTestMode(cfg);
+#endif
             return cfg;
         }
+
+#if DEBUG
+        /// <summary>
+        /// 筆電測試模式：只覆蓋記憶體中的設定，確保偵錯時不會連到實機或上位 EAP。
+        /// Release 不含此段程式，一律依 appsettings.json 連線。
+        /// </summary>
+        private static void ApplyLaptopTestMode(AppConfig config)
+        {
+            config.Opc.UseVirtualSimulator = true;
+            config.Opc.EndpointUrl = "opc.tcp://127.0.0.1:1";
+            config.Opc.ReadOnlyMode = false;
+            config.Mqtt.Server = "127.0.0.1";
+        }
+#endif
 
         public static EquipmentProfile LoadEquipmentProfile(string relativeOrFullPath)
         {
@@ -77,12 +94,16 @@ namespace MitsubishiLaserMES.WinForms
 
         public static void SaveConfig(AppConfig config)
         {
+#if DEBUG
+            // 記憶體中為測試值，不可寫回設定檔
+#else
             try
             {
                 string json = JsonConvert.SerializeObject(config, Formatting.Indented);
                 File.WriteAllText(ConfigPath, json);
             }
             catch { }
+#endif
         }
     }
 }
