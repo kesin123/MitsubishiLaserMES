@@ -44,6 +44,7 @@ namespace MitsubishiLaserMES.WinForms.Forms
             chkAppendExt.Checked = _config.Opc.AppendProgramExtension;
             txtProgramExt.Text = string.IsNullOrWhiteSpace(_config.Opc.ProgramFileExtension) ? ".prg" : _config.Opc.ProgramFileExtension;
             txtProgramExt.Enabled = chkAppendExt.Checked;
+            chkStripExt.Checked = _config.Opc.StripRecipeFileExtension;
         }
 
         /// <summary>僅在開啟補副檔名時才能編輯副檔名。</summary>
@@ -71,6 +72,7 @@ namespace MitsubishiLaserMES.WinForms.Forms
             _config.Opc.RecipeDirectory = txtRecipeDir.Text.Trim();
             _config.Opc.AppendProgramExtension = chkAppendExt.Checked;
             _config.Opc.ProgramFileExtension = txtProgramExt.Text.Trim();
+            _config.Opc.StripRecipeFileExtension = chkStripExt.Checked;
 
             ConfigHelper.SaveConfig(_config);
             Close();

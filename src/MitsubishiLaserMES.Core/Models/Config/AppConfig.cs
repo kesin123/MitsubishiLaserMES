@@ -44,6 +44,19 @@ namespace MitsubishiLaserMES.Core.Models.Config
         /// <summary>補上的副檔名，未寫開頭的 "." 時自動補上。</summary>
         public string ProgramFileExtension { get; set; } = ".prg";
 
+        /// <summary>
+        /// 配方交握寫入機台前，是否去除 ProgramFile 結尾的 ".prg" 與 ConditionFile 結尾的 ".cnd"。
+        /// 於 OPC 交握層統一處理，所有配方來源 (規則組合、手動指定、IT 測試) 皆套用；"*****" 不受影響。
+        /// </summary>
+        public bool StripRecipeFileExtension { get; set; } = false;
+
+        /// <summary>
+        /// 配方交握時，自確認 GetRecipe.Req 並寫入 Ack=0 起，至寫入 Ack=1 前的最短間隔 (毫秒)。
+        /// PBN_KADO 約每 1 秒讀取一次 Ack，須先讀到 0 再讀到 1 才視為 Host 回應；過快寫 1 會造成 02317 HostAckWait : Timeout。
+        /// 設為 0 則恢復舊行為 (不先寫 0、不等待)。
+        /// </summary>
+        public int RecipeAckDelayMs { get; set; } = 1500;
+
         public int WatchdogIntervalSec { get; set; } = 1;
         public int PollingIntervalMs { get; set; } = 1000;
 

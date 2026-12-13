@@ -177,10 +177,17 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                         ? _lastGetRecipeLotId.Trim()
                         : (!string.IsNullOrWhiteSpace(ActiveLotId) ? ActiveLotId.Trim() : "LOT-DEFAULT"));
 
-                // ProgramFile 與 ConditionFile 可含完整路徑，此處僅去除前後空白與引號，不改寫路徑內容
+                // ProgramFile 與 ConditionFile 可含完整路徑，先去除前後空白與引號，下方再轉為機台格式
                 string prog = NormalizeRecipeFileName(programFile);
                 string cond = string.IsNullOrWhiteSpace(conditionFile) ? "*****" : NormalizeRecipeFileName(conditionFile);
                 short sheets = sheetCount <= 0 ? (short)5 : sheetCount;
+
+                // 轉換為機台格式 (所有配方來源最後都經過此處，故統一在此處理)：
+                // 1. 固定去除配方根目錄 — PBN_KADO 以「pbn_opc_std.ini 的 ProgramDirPath/ConditionDirPath + Host 送的路徑」組出檔案，
+                //    根目錄為 c:\uPOL\Auto 時送完整路徑會組成 c:\uPOL\Auto\c:\uPOL\Auto\... 而報 02317 Invalid Data (12/10 實機驗證)
+                // 2. 依設定去除副檔名
+                string progNote = BuildMachineRecipePath(ref prog, ".prg", "ProgramFile");
+                string condNote = BuildMachineRecipePath(ref cond, ".cnd", "ConditionFile");
 
                 // 原廠交握必須由機台先發出 GetRecipe.Req；機台未要求時寫入的配方不會被套用，
                 // 且 Req 原本即為 false 會被誤判為「機台已確認」，故未要求時一律不寫入
@@ -192,7 +199,23 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                     return false;
                 }
 
-                LogMessage?.Invoke($"[OPC 配方交握開始] 依原廠時序寫入配方參數: AdminNo='{admin}', ProgramFile='{prog}', ConditionFile='{cond}', SheetNum={sheets}");
+                LogMessage?.Invoke($"[OPC 配方交握開始] 依原廠時序寫入配方參數: AdminNo='{admin}', ProgramFile='{prog}'{progNote}, ConditionFile='{cond}'{condNote}, SheetNum={sheets}");
+
+                // Ack 時序保護：PBN_KADO 約每 1 秒讀取一次 Ack，必須先讀到 0、再讀到 1 才視為 Host 回應。
+                // 上次交握殘留 -1/1 時若立即寫 1，機台看不到 0→1 變化會報 02317 HostAckWait : Timeout，
+                // 因此先寫 Ack=0，並保證至少間隔 RecipeAckDelayMs 後才寫 Ack=1。
+                int ackDelayMs = _settings.RecipeAckDelayMs;
+                DateTime ackZeroTime = DateTime.UtcNow;
+                if (ackDelayMs > 0)
+                {
+                    var zeroRes = await _diagnosticService.WriteAsync(LaserOpcNode.GetRecipeAck, (short)0, cancellationToken).ConfigureAwait(false);
+                    if (!zeroRes.Succeeded)
+                    {
+                        LogMessage?.Invoke($"[OPC 配方交握失敗] 寫入 GetRecipe.Ack=0 失敗: {zeroRes.Error}");
+                        return false;
+                    }
+                    ackZeroTime = DateTime.UtcNow;
+                }
 
                 // 0. 寫入 AdminNo (批號/管理番號 - 原廠 PBN_KADO ini [RECIPE] 第一項)
                 var aRes = await _diagnosticService.WriteAsync(LaserOpcNode.RecipeAdminNo, admin, cancellationToken).ConfigureAwait(false);
@@ -224,6 +247,25 @@ namespace MitsubishiLaserMES.Core.Services.Opc
                 {
                     LogMessage?.Invoke($"[OPC 配方交握失敗] 寫入 SheetNum 失敗: {sRes.Error}");
                     return false;
+                }
+
+                // 3.5 補足 Ack=0 的最短維持時間，並確認機台仍在要求配方 (OP 取消或機台逾時則不寫 1)
+                if (ackDelayMs > 0)
+                {
+                    int remainMs = ackDelayMs - (int)(DateTime.UtcNow - ackZeroTime).TotalMilliseconds;
+                    LogMessage?.Invoke($"[OPC 配方交握] 已先寫 Ack=0，等待 {Math.Max(remainMs, 0)}ms 讓機台確認後再寫 Ack=1 (最短間隔 {ackDelayMs}ms)。");
+                    if (remainMs > 0)
+                    {
+                        await TaskCompat.Delay(remainMs, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    var midReq = await _client.ReadAsync(LaserOpcNodeCatalog.Get(LaserOpcNode.GetRecipeRequest), cancellationToken).ConfigureAwait(false);
+                    if (!midReq.Succeeded || midReq.Value == null || !Convert.ToBoolean(midReq.Value))
+                    {
+                        string reqState = midReq.Succeeded ? (midReq.Value?.ToString() ?? "null") : $"讀取失敗: {midReq.Error}";
+                        LogMessage?.Invoke($"[OPC 配方交握失敗] 等待 Ack 間隔期間機台已撤回 GetRecipe.Req (目前: {reqState})，不寫入 Ack=1。");
+                        return false;
+                    }
                 }
 
                 // 4. 置位 GetRecipe.Ack = 1
@@ -396,6 +438,82 @@ namespace MitsubishiLaserMES.Core.Services.Opc
         {
             if (string.IsNullOrWhiteSpace(filePath)) return string.Empty;
             return filePath.Trim().Trim('\"');
+        }
+
+        /// <summary>
+        /// 將配方路徑轉為送給機台的格式 (去除配方根目錄，並依設定去除副檔名)，直接改寫 <paramref name="path"/>。
+        /// 回傳附加於日誌的說明；未變更時回傳空字串。
+        /// </summary>
+        private string BuildMachineRecipePath(ref string path, string extension, string fieldName)
+        {
+            string original = path;
+            var changes = new List<string>();
+
+            string relative = ToRecipeRelativePath(path, _settings.RecipeDirectory);
+            if (!string.Equals(relative, path, StringComparison.Ordinal))
+            {
+                path = relative;
+                changes.Add("已去除配方根目錄");
+            }
+            else if (IsAbsolutePath(path))
+            {
+                // 完整路徑卻不在配方根目錄底下：機台組出的路徑必然錯誤，仍原樣送出以免改變原意，但留下警告
+                LogMessage?.Invoke($"[OPC 配方交握警告] {fieldName} '{path}' 不在配方根目錄 '{_settings.RecipeDirectory}' 底下，原樣送出；機台可能回報 02317 Invalid Data。");
+            }
+
+            if (_settings.StripRecipeFileExtension)
+            {
+                string stripped = StripExtension(path, extension);
+                if (!string.Equals(stripped, path, StringComparison.Ordinal))
+                {
+                    path = stripped;
+                    changes.Add("已去除副檔名");
+                }
+            }
+
+            return changes.Count == 0 ? string.Empty : $" (原路徑 '{original}'，{string.Join("、", changes.ToArray())})";
+        }
+
+        /// <summary>
+        /// 路徑位於配方根目錄底下 (不分大小寫，根目錄結尾有無 "\" 皆可) 時，去除根目錄與開頭的 "\"，
+        /// 例如 c:\uPOL\Auto\MHUN12AD03SEC\B\LV1\B LV1.cnd → MHUN12AD03SEC\B\LV1\B LV1.cnd。
+        /// 根目錄未設定、路徑不在根目錄底下 (含 "*****" 與已是相對路徑者)、或去除後為空時，回傳原值。
+        /// </summary>
+        internal static string ToRecipeRelativePath(string path, string recipeDirectory)
+        {
+            if (string.IsNullOrEmpty(path) || string.IsNullOrWhiteSpace(recipeDirectory)) return path;
+
+            string baseDir = recipeDirectory.Trim().Trim('\"').Replace('/', '\\').TrimEnd('\\');
+            if (baseDir.Length == 0) return path;
+
+            string normalized = path.Replace('/', '\\');
+            // 須以根目錄 + "\" 開頭，避免 c:\uPOL\Auto2\... 被誤判為 c:\uPOL\Auto 底下
+            string prefix = baseDir + "\\";
+            if (!normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return path;
+
+            string relative = normalized.Substring(prefix.Length).TrimStart('\\');
+            return relative.Length == 0 ? path : relative;
+        }
+
+        /// <summary>磁碟機絕對路徑 (C:\...) 或 UNC 路徑 (\\server\...)。</summary>
+        private static bool IsAbsolutePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (path.StartsWith("\\\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)) return true;
+            return path.Length >= 2 && path[1] == ':' && char.IsLetter(path[0]);
+        }
+
+        /// <summary>
+        /// 路徑以指定副檔名結尾 (不分大小寫) 時去除；只處理該副檔名，不影響資料夾或檔名中的其他 "."。
+        /// 去除後檔名為空 (例如路徑僅為 ".prg" 或 "c:\dir\.prg") 時保留原值，避免送出無檔名的路徑。
+        /// </summary>
+        internal static string StripExtension(string path, string extension)
+        {
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) return path;
+
+            string stripped = path.Substring(0, path.Length - extension.Length);
+            if (stripped.Length == 0 || stripped.EndsWith("\\") || stripped.EndsWith("/")) return path;
+            return stripped;
         }
 
         public async Task<bool> StartScheduleAsync(CancellationToken cancellationToken = default)

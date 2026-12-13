@@ -55,6 +55,7 @@
             this.txtRecipeDir = new System.Windows.Forms.TextBox();
             this.chkAppendExt = new System.Windows.Forms.CheckBox();
             this.txtProgramExt = new System.Windows.Forms.TextBox();
+            this.chkStripExt = new System.Windows.Forms.CheckBox();
             this.btnSave = new System.Windows.Forms.Button();
             this.btnCancel = new System.Windows.Forms.Button();
             this.grpMqtt.SuspendLayout();
@@ -242,9 +243,10 @@
             this.grpOpc.Controls.Add(this.txtRecipeDir);
             this.grpOpc.Controls.Add(this.chkAppendExt);
             this.grpOpc.Controls.Add(this.txtProgramExt);
+            this.grpOpc.Controls.Add(this.chkStripExt);
             this.grpOpc.Location = new System.Drawing.Point(15, 275);
             this.grpOpc.Name = "grpOpc";
-            this.grpOpc.Size = new System.Drawing.Size(495, 205);
+            this.grpOpc.Size = new System.Drawing.Size(495, 235);
             this.grpOpc.TabIndex = 1;
             this.grpOpc.TabStop = false;
             this.grpOpc.Text = "下位三菱雷射機通訊設定 (OPC UA)";
@@ -320,10 +322,20 @@
             this.txtProgramExt.Size = new System.Drawing.Size(80, 24);
             this.txtProgramExt.TabIndex = 7;
             //
+            // chkStripExt
+            //
+            this.chkStripExt.AutoSize = true;
+            this.chkStripExt.Location = new System.Drawing.Point(125, 198);
+            this.chkStripExt.Name = "chkStripExt";
+            this.chkStripExt.Size = new System.Drawing.Size(281, 21);
+            this.chkStripExt.TabIndex = 8;
+            this.chkStripExt.Text = "送給機台時去除 .prg / .cnd 副檔名";
+            this.chkStripExt.UseVisualStyleBackColor = true;
+            //
             // btnSave
             //
             this.btnSave.DialogResult = System.Windows.Forms.DialogResult.OK;
-            this.btnSave.Location = new System.Drawing.Point(150, 495);
+            this.btnSave.Location = new System.Drawing.Point(150, 525);
             this.btnSave.Name = "btnSave";
             this.btnSave.Size = new System.Drawing.Size(110, 36);
             this.btnSave.TabIndex = 2;
@@ -334,7 +346,7 @@
             // btnCancel
             //
             this.btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-            this.btnCancel.Location = new System.Drawing.Point(280, 495);
+            this.btnCancel.Location = new System.Drawing.Point(280, 525);
             this.btnCancel.Name = "btnCancel";
             this.btnCancel.Size = new System.Drawing.Size(100, 36);
             this.btnCancel.TabIndex = 3;
@@ -347,7 +359,7 @@
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(524, 551);
+            this.ClientSize = new System.Drawing.Size(524, 581);
             this.Controls.Add(this.grpMqtt);
             this.Controls.Add(this.grpOpc);
             this.Controls.Add(this.btnSave);
@@ -395,6 +407,7 @@
         private System.Windows.Forms.TextBox txtRecipeDir;
         private System.Windows.Forms.CheckBox chkAppendExt;
         private System.Windows.Forms.TextBox txtProgramExt;
+        private System.Windows.Forms.CheckBox chkStripExt;
         private System.Windows.Forms.Button btnSave;
         private System.Windows.Forms.Button btnCancel;
     }
