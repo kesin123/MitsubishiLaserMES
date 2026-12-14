@@ -289,6 +289,8 @@ namespace MitsubishiLaserMES.WinForms.Forms
                 using var form = new SettingsForm(_config);
                 if (form.ShowDialog(this) == DialogResult.OK)
                 {
+                    // 量測設定可能變更 (是否必須量完才出站)，刷新量測區提示
+                    RefreshMeasurementWorkOrder();
                     MessageBox.Show(this, "設定已更新！若更動連線位址，請點擊「MES 離線」再重新點擊「MES 連線」。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             };
@@ -601,12 +603,12 @@ namespace MitsubishiLaserMES.WinForms.Forms
             int qty = 10;
             int.TryParse(txtTotalQty.Text, out qty);
 
-            // 量測：片數未完成不可出站 (測試模式不擋)；有 NG 先列明細確認。
+            // 量測：片數未完成不可出站 (測試模式或設定 RequireCompleteBeforeTrackOut=false 時不擋)；有 NG 先列明細確認。
             // 實際上傳由 Coordinator 在送出 TrackOutReq 前自動完成。
             if (_config.Measurement?.Enabled ?? false)
             {
                 var progress = _coordinator.GetMeasurementProgress(wo);
-                if (!progress.IsComplete && !IsMeasurementTestMode)
+                if (!progress.IsComplete && IsMeasurementRequiredBeforeTrackOut)
                 {
                     MessageBox.Show(this,
                         $"工單 {wo} 量測未完成 ({progress.CompletedSheets}/{progress.RequiredSheets} 片)，請先在量測區輸入第 {progress.NextSheet} 片後再出站。",
@@ -685,6 +687,10 @@ namespace MitsubishiLaserMES.WinForms.Forms
         /// 測試模式 (使用虛擬機台，筆電測試模式強制開啟)：量測不卡控進站與片數。
         /// </summary>
         private bool IsMeasurementTestMode => _config?.Opc?.UseVirtualSimulator ?? false;
+
+        /// <summary>出站前是否必須量完片數：測試模式一律不要求；正式模式依 Measurement.RequireCompleteBeforeTrackOut。</summary>
+        private bool IsMeasurementRequiredBeforeTrackOut =>
+            !IsMeasurementTestMode && (_config?.Measurement?.RequireCompleteBeforeTrackOut ?? true);
 
         /// <summary>
         /// 量測區綁定工單：已進站以目前進站工單為準；

@@ -619,18 +619,27 @@ namespace MitsubishiLaserMES.Core.Services.Coordination
             bool testMode = _config.Opc?.UseVirtualSimulator ?? false;
             var progress = GetMeasurementProgress(key);
 
-            if (!progress.IsComplete && !testMode)
+            // 片數未完成時是否擋下出站：測試模式一律不擋；正式模式依 RequireCompleteBeforeTrackOut 設定
+            bool requireComplete = cfg.RequireCompleteBeforeTrackOut && !testMode;
+            if (!progress.IsComplete && requireComplete)
             {
                 string msg = $"Measurement incomplete: please input sheet {progress.NextSheet} of {progress.RequiredSheets} before track-out (量測未完成，請先輸入第 {progress.NextSheet} 片)";
                 _logger.Warn("TrackOut", $"[量測未完成] 工單 {key} 量測 {progress.CompletedSheets}/{progress.RequiredSheets} 片，下一片為第 {progress.NextSheet} 片，不送出站。");
                 return msg;
             }
 
+            string skipReason = testMode ? "測試模式" : "設定允許未量完出站 (RequireCompleteBeforeTrackOut=false)";
             if (progress.RecordCount == 0)
             {
-                // 只有測試模式會走到這裡 (未量測也允許出站)
-                _logger.Info("TrackOut", $"[量測略過] 測試模式，工單 {key} 沒有量測紀錄，不上傳量測直接出站。");
+                // 只有不要求量完 (測試模式或設定關閉) 時會走到這裡：未量測也允許出站
+                _logger.Info("TrackOut", $"[量測略過] {skipReason}，工單 {key} 沒有量測紀錄，不上傳量測直接出站。");
+                SystemLogMessage?.Invoke($"[量測略過] 工單 {key} 沒有量測紀錄，不上傳量測直接出站 ({skipReason})。");
                 return null;
+            }
+
+            if (!progress.IsComplete)
+            {
+                _logger.Info("TrackOut", $"[量測未完成仍出站] {skipReason}，工單 {key} 量測 {progress.CompletedSheets}/{progress.RequiredSheets} 片，上傳已量部分後出站。");
             }
 
             bool uploaded = await UploadMeasurementAsync(key, cancellationToken).ConfigureAwait(false);

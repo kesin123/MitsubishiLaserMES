@@ -56,12 +56,15 @@
             this.chkAppendExt = new System.Windows.Forms.CheckBox();
             this.txtProgramExt = new System.Windows.Forms.TextBox();
             this.chkStripExt = new System.Windows.Forms.CheckBox();
+            this.grpMeasurement = new System.Windows.Forms.GroupBox();
+            this.chkRequireMeasurement = new System.Windows.Forms.CheckBox();
             this.btnSave = new System.Windows.Forms.Button();
             this.btnCancel = new System.Windows.Forms.Button();
             this.grpMqtt.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.numMqttPort)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.numTimeoutT1)).BeginInit();
             this.grpOpc.SuspendLayout();
+            this.grpMeasurement.SuspendLayout();
             this.SuspendLayout();
             // 
             // grpMqtt
@@ -332,13 +335,33 @@
             this.chkStripExt.Text = "送給機台時去除 .prg / .cnd 副檔名";
             this.chkStripExt.UseVisualStyleBackColor = true;
             //
+            // grpMeasurement
+            //
+            this.grpMeasurement.Controls.Add(this.chkRequireMeasurement);
+            this.grpMeasurement.Location = new System.Drawing.Point(15, 520);
+            this.grpMeasurement.Name = "grpMeasurement";
+            this.grpMeasurement.Size = new System.Drawing.Size(495, 60);
+            this.grpMeasurement.TabIndex = 2;
+            this.grpMeasurement.TabStop = false;
+            this.grpMeasurement.Text = "量測設定";
+            //
+            // chkRequireMeasurement
+            //
+            this.chkRequireMeasurement.AutoSize = true;
+            this.chkRequireMeasurement.Location = new System.Drawing.Point(20, 26);
+            this.chkRequireMeasurement.Name = "chkRequireMeasurement";
+            this.chkRequireMeasurement.Size = new System.Drawing.Size(300, 21);
+            this.chkRequireMeasurement.TabIndex = 0;
+            this.chkRequireMeasurement.Text = "出站前必須完成量測片數 (未勾選時未量完也可出站)";
+            this.chkRequireMeasurement.UseVisualStyleBackColor = true;
+            //
             // btnSave
             //
             this.btnSave.DialogResult = System.Windows.Forms.DialogResult.OK;
-            this.btnSave.Location = new System.Drawing.Point(150, 525);
+            this.btnSave.Location = new System.Drawing.Point(150, 595);
             this.btnSave.Name = "btnSave";
             this.btnSave.Size = new System.Drawing.Size(110, 36);
-            this.btnSave.TabIndex = 2;
+            this.btnSave.TabIndex = 3;
             this.btnSave.Text = "儲存設定 (Save)";
             this.btnSave.UseVisualStyleBackColor = true;
             this.btnSave.Click += new System.EventHandler(this.BtnSave_Click);
@@ -346,10 +369,10 @@
             // btnCancel
             //
             this.btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-            this.btnCancel.Location = new System.Drawing.Point(280, 525);
+            this.btnCancel.Location = new System.Drawing.Point(280, 595);
             this.btnCancel.Name = "btnCancel";
             this.btnCancel.Size = new System.Drawing.Size(100, 36);
-            this.btnCancel.TabIndex = 3;
+            this.btnCancel.TabIndex = 4;
             this.btnCancel.Text = "取消 (Cancel)";
             this.btnCancel.UseVisualStyleBackColor = true;
             //
@@ -359,9 +382,10 @@
             this.AutoScaleDimensions = new System.Drawing.SizeF(8F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(524, 581);
+            this.ClientSize = new System.Drawing.Size(524, 651);
             this.Controls.Add(this.grpMqtt);
             this.Controls.Add(this.grpOpc);
+            this.Controls.Add(this.grpMeasurement);
             this.Controls.Add(this.btnSave);
             this.Controls.Add(this.btnCancel);
             this.Font = new System.Drawing.Font("微軟正黑體", 9.5F);
@@ -377,6 +401,8 @@
             ((System.ComponentModel.ISupportInitialize)(this.numTimeoutT1)).EndInit();
             this.grpOpc.ResumeLayout(false);
             this.grpOpc.PerformLayout();
+            this.grpMeasurement.ResumeLayout(false);
+            this.grpMeasurement.PerformLayout();
             this.ResumeLayout(false);
         }
         #endregion
@@ -408,6 +434,8 @@
         private System.Windows.Forms.CheckBox chkAppendExt;
         private System.Windows.Forms.TextBox txtProgramExt;
         private System.Windows.Forms.CheckBox chkStripExt;
+        private System.Windows.Forms.GroupBox grpMeasurement;
+        private System.Windows.Forms.CheckBox chkRequireMeasurement;
         private System.Windows.Forms.Button btnSave;
         private System.Windows.Forms.Button btnCancel;
     }

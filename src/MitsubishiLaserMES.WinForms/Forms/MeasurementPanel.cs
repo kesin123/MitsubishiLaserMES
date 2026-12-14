@@ -312,9 +312,15 @@ namespace MitsubishiLaserMES.WinForms.Forms
             var progress = MeasurementReportBuilder.GetProgress(_config.Measurement, _records);
             if (!progress.IsComplete)
             {
-                SetStatus(Color.LightGoldenrodYellow, _isTestMode()
-                    ? $"[測試模式] 請輸入第 {progress.NextSheet} 片 (共 {progress.RequiredSheets} 片，未量完也可出站)"
-                    : $"請輸入第 {progress.NextSheet} 片量測資料 (共 {progress.RequiredSheets} 片，量完才能出站)");
+                // 設定讀取當下值：設定畫面存檔後共用同一份 _config，下次刷新即反映
+                string status;
+                if (_isTestMode())
+                    status = $"[測試模式] 請輸入第 {progress.NextSheet} 片 (共 {progress.RequiredSheets} 片，未量完也可出站)";
+                else if (!_config.Measurement.RequireCompleteBeforeTrackOut)
+                    status = $"請輸入第 {progress.NextSheet} 片量測資料 (共 {progress.RequiredSheets} 片，未量完也可出站)";
+                else
+                    status = $"請輸入第 {progress.NextSheet} 片量測資料 (共 {progress.RequiredSheets} 片，量完才能出站)";
+                SetStatus(Color.LightGoldenrodYellow, status);
                 return;
             }
 

@@ -45,6 +45,9 @@ namespace MitsubishiLaserMES.WinForms.Forms
             txtProgramExt.Text = string.IsNullOrWhiteSpace(_config.Opc.ProgramFileExtension) ? ".prg" : _config.Opc.ProgramFileExtension;
             txtProgramExt.Enabled = chkAppendExt.Checked;
             chkStripExt.Checked = _config.Opc.StripRecipeFileExtension;
+
+            if (_config.Measurement == null) _config.Measurement = new MeasurementConfig();
+            chkRequireMeasurement.Checked = _config.Measurement.RequireCompleteBeforeTrackOut;
         }
 
         /// <summary>僅在開啟補副檔名時才能編輯副檔名。</summary>
@@ -73,6 +76,9 @@ namespace MitsubishiLaserMES.WinForms.Forms
             _config.Opc.AppendProgramExtension = chkAppendExt.Checked;
             _config.Opc.ProgramFileExtension = txtProgramExt.Text.Trim();
             _config.Opc.StripRecipeFileExtension = chkStripExt.Checked;
+
+            // Coordinator 與主畫面共用同一份設定物件，存檔後下一次出站即生效
+            _config.Measurement.RequireCompleteBeforeTrackOut = chkRequireMeasurement.Checked;
 
             ConfigHelper.SaveConfig(_config);
             Close();

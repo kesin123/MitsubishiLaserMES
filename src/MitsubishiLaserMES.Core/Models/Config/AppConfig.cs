@@ -86,6 +86,12 @@ namespace MitsubishiLaserMES.Core.Models.Config
         /// <summary>每張工單需量測的片數。</summary>
         public int SheetCount { get; set; } = 1;
 
+        /// <summary>
+        /// 出站前是否必須完成 <see cref="SheetCount"/> 片量測。false 時未量完也可出站：
+        /// 有紀錄則上傳已量部分，沒有紀錄則不上傳量測直接出站；量測上傳失敗仍會擋下出站。
+        /// </summary>
+        public bool RequireCompleteBeforeTrackOut { get; set; } = true;
+
         /// <summary>每片每個項目的量測點數 (1~10)。</summary>
         public int PointsPerSheet { get; set; } = 5;
 
